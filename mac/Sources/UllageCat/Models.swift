@@ -6,9 +6,9 @@ enum Provider: String, CaseIterable, Identifiable {
     case opencode, kimi, cline   // ek araçlar: yalnızca bilgisayarda izi varsa görünür (ExtraProviders)
     var id: String { rawValue }
 
-    /// Çekirdek dört servis her zaman; ek araçlar yalnızca verisi bulunuyorsa.
+    /// Çekirdek üç servis her zaman; ek araçlar yalnızca verisi bulunuyorsa.
     static var allCases: [Provider] { core + ExtraProviders.present() }
-    static let core: [Provider] = [.claude, .codex, .gemini, .antigravity]
+    static let core: [Provider] = [.claude, .codex, .antigravity]   // Gemini kaldırıldı: Google bireysel kota servisini kapattı, limit Antigravity satırında
     static let every: [Provider] = core + ExtraProviders.all
 
     var name: String {
@@ -346,16 +346,13 @@ final class AppState: ObservableObject {
         UpdateModel.shared.checkIfDue()
         if force {
             ClaudeLimitAPI.invalidate()
-            GeminiProvider.invalidate()
         }
         syncing = true
         Task.detached {
             let codex = CodexProvider.read()
             async let antiTask = AntigravityProvider.read()
-            async let geminiTask = GeminiProvider.read()
             let claude = await ClaudeProvider.read()
             let anti = await antiTask
-            let gemini = await geminiTask
             var daily: [Provider: [Int]] = [:]
             var extras: [Provider: Usage] = [:]
             for p in ExtraProviders.present(force: true) { extras[p] = ExtraProviders.read(p) }
@@ -368,7 +365,6 @@ final class AppState: ObservableObject {
                 self.usage[.claude] = claude
                 self.usage[.codex] = codex
                 self.usage[.antigravity] = anti
-                self.usage[.gemini] = gemini
                 for (p, u) in extras { self.usage[p] = u }
                 if self.notificationsOn { Notifier.check(old: old, new: self.usage) }
                 self.scheduleStarter(claude)

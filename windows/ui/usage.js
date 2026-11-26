@@ -10,7 +10,7 @@ const USAGE_KEYS = ["Kullanım", "Yapay zekâ araçlarının token kullanımı, 
   "Bu aralıkta kayıt yok.", "Dağılım"];
 
 const U = { range: "week", group: "provider", filter: null, hover: null, data: null };
-const PNAME = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", gemini: "Gemini", opencode: "OpenCode", kimi: "Kimi", cline: "Cline" };
+const PNAME = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode", kimi: "Kimi", cline: "Cline" };
 
 function fmtTok(n) {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";
@@ -97,7 +97,7 @@ function heatmap() {
     const hov = U.hover === k ? " hov" : "";
     if (d.heatByProvider && v > 0) {
       const day = d.heat[k];
-      const parts = ["claude", "codex", "gemini", "antigravity", "opencode", "kimi", "cline"].filter(p => day[p] > 0 && (!U.filter || U.filter === p))
+      const parts = ["claude", "codex", "antigravity", "opencode", "kimi", "cline"].filter(p => day[p] > 0 && (!U.filter || U.filter === p))
         .map(p => `<i style="background:${d.providerColors[p] || "var(--sub)"};height:${day[p] / v * 100}%"></i>`).join("");
       return `<i class="hc split${hov}" data-k="${k}" style="opacity:${[0, 0.5, 0.68, 0.84, 1][Math.min(lv, 4)]}">${parts}</i>`;
     }

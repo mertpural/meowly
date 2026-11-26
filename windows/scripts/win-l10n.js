@@ -26,7 +26,7 @@ for (const [k, en] of Object.entries(fromTxt)) {
 }
 Object.assign(out, {
   "Bu bilgisayarda yapay zekâ aracı bulunamadı": "No AI tools found on this computer",
-  "Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Kimi ya da Cline kullanmaya başlayınca Tonti burayı kendiliğinden doldurur. Hangisinin kurulu olmadığını Ayarlar → Sağlayıcılar'da görebilirsin.": "Once you start using Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Kimi or Cline, Tonti fills this in by itself. See which ones are missing in Settings → Providers.",
+  "Claude Code, Codex, Antigravity, OpenCode, Kimi ya da Cline kullanmaya başlayınca Tonti burayı kendiliğinden doldurur. Hangisinin kurulu olmadığını Ayarlar → Sağlayıcılar'da görebilirsin.": "Once you start using Claude Code, Codex, Antigravity, OpenCode, Kimi or Cline, Tonti fills this in by itself. See which ones are missing in Settings → Providers.",
   "SAĞLAYICILAR": "PROVIDERS",
   "Son güncelleme (%@) kurulamadı. Siteden indirip kurabilirsin; ayarların ve kayıtların silinmez.": "The last update (%@) could not be installed. You can download it from the site and install it; your settings and records are kept.",
   "Aç": "Open",
@@ -47,7 +47,6 @@ Object.assign(out, {
   // Tanıtım turu (Mac: Tour.swift) — menü çubuğu ve "Mac" geçen iki adım.
   "Görev çubuğunda 5 saatlik ve haftalık kalan limitini görürsün. Soldaki kısma basınca ayrıntılar açılır; sağdaki kutuya basınca ben kutuya girerim.": "The taskbar shows your 5-hour and weekly limits. Click the left part for details; click the box on the right and I'll hop inside.",
   "Hepsi bu bilgisayarda kalır": "It all stays on this computer",
-  "Oturum süresi dolmuş; Gemini CLI'ı bir kez çalıştırınca yenilenir": "Session expired; it renews once you run the Gemini CLI",
   "WINDOWS AYARLARI": "WINDOWS SETTINGS",
 });
 fs.writeFileSync(path.join(W, "src-tauri/l10n_win_en.json"), JSON.stringify(out, null, 1));

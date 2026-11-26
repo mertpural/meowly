@@ -197,9 +197,7 @@ struct SetupCheck {
             Item(ok: exists(".codex/sessions"), title: L.t("Codex kullanımı bulundu"),
                  hint: "Codex'i hiç kullanmadıysan bu normal. Kullanınca kendiliğinden görünür."),
             Item(ok: codex?.limitConfidence == .exact, title: L.t("Codex limiti okunuyor"),
-                 hint: "Codex ile bir mesaj yazınca limit değeri kayıtlara düşer."),
-            Item(ok: exists(".gemini/oauth_creds.json"), title: L.t("Gemini CLI oturumu var"),
-                 hint: "Gemini istemiyorsan boş bırak. Kullanacaksan terminalde `gemini` çalıştırıp giriş yap.")
+                 hint: "Codex ile bir mesaj yazınca limit değeri kayıtlara düşer.")
         ]
     }
 }

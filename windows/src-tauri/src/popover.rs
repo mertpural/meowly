@@ -175,7 +175,7 @@ fn place_and_show(app: &AppHandle, w: &tauri::WebviewWindow, height: f64, activa
 }
 
 fn limits_json(u: &ProviderUsage) -> Value {
-    // 5 saatlik/haftalık dışındaki pencereler (Gemini günlük kota) ve havuzlar (Antigravity model grupları). Mac: otherRows, extra.
+    // 5 saatlik/haftalık dışındaki pencereler ve havuzlar (Antigravity model grupları). Mac: otherRows, extra.
     let extra_row = |r: &crate::data::Row, window: f64| json!({
         "title": l10n::t(&r.title),
         "label": l10n::t(&r.title.replace(" · günlük kota", "")).to_uppercase(),
@@ -243,8 +243,7 @@ pub fn compute_state() -> Value {
             "name": look::provider_name(p),
             "color": look::hex(look::provider_color(p)),
             "today": crate::cat::format_tokens(u.today_tokens),
-            // Gemini'de token yerelde tutulmuyor (Mac: todayTokens nil): token kartı gösterilmez.
-            "hasTokens": p != "gemini",
+            "hasTokens": true,
             "limits": limits_json(&u),
             "authExpired": u.auth_expired,
             "stale": u.stale_since.map(|t| look::when_text(t)),
@@ -292,8 +291,7 @@ pub fn compute_state() -> Value {
                     if l.week_reset.map(|r| r <= now).unwrap_or(false) { notes.push(l10n::t("Haftalık pencere sıfırlandı; yeni kullanım olmadığı için %100 gösteriliyor.")); }
                 }
             }
-            // Gemini, Antigravity ve ek araçlar: kendi notlarını taşır (aşağıda eklenir). Gemini kapalıyken hiç okunmaz.
-            "gemini" => if u.is_none() { notes.push(l10n::t("Gemini: Google Code Assist kota API'si (Gemini CLI oturumuyla)")); },
+            // Antigravity ve ek araçlar: kendi notlarını taşır (aşağıda eklenir).
             "antigravity" => if u.map(|u| u.today_tokens > 0 || crate::store::latest_event("antigravity") > 0.0).unwrap_or(false) { token = "estimate"; },
             _ => token = "exact",
         }
@@ -321,8 +319,7 @@ pub fn detected_tools() -> Vec<&'static str> {
     let mut v = Vec::new();
     if home.join(".claude").join("projects").exists() || seen("claude") { v.push("claude"); }
     if home.join(".codex").join("sessions").exists() || seen("codex") { v.push("codex"); }
-    if home.join(".gemini").join("oauth_creds.json").exists() { v.push("gemini"); }
-    if home.join(".gemini").join("antigravity-ide").exists() || seen("antigravity") { v.push("antigravity"); }
+    if home.join(".gemini").join("antigravity-ide").exists() || home.join(".gemini").join("antigravity").exists() || seen("antigravity") { v.push("antigravity"); }
     v.extend(crate::extras::present());
     v
 }

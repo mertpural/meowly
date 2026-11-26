@@ -55,6 +55,17 @@ private func pbVarint(_ f: [(Int, Wire)], _ n: Int) -> Int? {
     return nil
 }
 
+/// Kayıtta (iç içe alanlar dahil) ilk makul Unix saniyesini (2020-2100 arası) bulur.
+private func firstTimestamp(_ d: Data, depth: Int = 0) -> Int? {
+    for (_, w) in pbFields(d) {
+        switch w {
+        case .varint(let v): if v > 1_577_836_800 && v < 4_102_444_800 { return Int(v) }
+        case .bytes(let b): if depth < 3, let t = firstTimestamp(b, depth: depth + 1) { return t }
+        }
+    }
+    return nil
+}
+
 /// Antigravity, her konuşmayı ~/.gemini/antigravity-ide/conversations/*.db (SQLite) içinde tutar.
 /// gen_metadata tablosundaki protobuf blobları üretim başına model, zaman ve token sayılarını içerir.
 /// Alan numaralarının anlamı resmi bir şemadan değil, blob içeriğinin çözümlenmesinden çıkarıldı.
@@ -86,19 +97,24 @@ enum AntigravityProvider {
 
     private static func ingest() {
         let fm = FileManager.default
-        let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity-ide/conversations")
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        // IDE eski klasöre, yeni agy komut satırı ve hub ~/.gemini/antigravity/conversations'a yazar. Aynı konuşma iki yerde de
+        // olabilir: olay anahtarı (dosya adı|sıra) aynı olduğu için veritabanında çift sayılmaz.
+        let home = fm.homeDirectoryForCurrentUser
+        let dirs = [".gemini/antigravity-ide/conversations", ".gemini/antigravity/conversations"]
+            .map { (rel: $0, url: home.appendingPathComponent($0)) }
         let tmp = fm.temporaryDirectory.appendingPathComponent("ailimit-ag", isDirectory: true)
         try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
 
+        for d in dirs {
+        guard let files = try? fm.contentsOfDirectory(at: d.url, includingPropertiesForKeys: [.contentModificationDateKey]) else { continue }
         for url in files where url.pathExtension == "db" {
             let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            let key = "agMod_\(url.lastPathComponent)"
+            let key = "agMod_\(d.rel)_\(url.lastPathComponent)"
             let seen = UserDefaults.standard.double(forKey: key)
             // Kopya üzerinde çalış (WAL kipindeki veritabanı salt okunur açılamıyor, kopya bize ait).
             if mod.timeIntervalSince1970 <= seen { continue }
 
-            let copy = tmp.appendingPathComponent(url.lastPathComponent)
+            let copy = tmp.appendingPathComponent((d.rel.contains("-ide") ? "ide-" : "agy-") + url.lastPathComponent)
             for suffix in ["", "-wal", "-shm"] {
                 let src = URL(fileURLWithPath: url.path + suffix)
                 let dst = URL(fileURLWithPath: copy.path + suffix)
@@ -114,17 +130,37 @@ enum AntigravityProvider {
             defer { sqlite3_finalize(st) }
 
             var events: [HistoryStore.Event] = []
+            // Yeni sürümde üretim kaydında zaman yok; aynı kimliği taşıyan adım kaydından (steps.metadata) alınır.
+            var stepMeta: [Data]?
+            func loadSteps() -> [Data] {
+                if let s = stepMeta { return s }
+                var out: [Data] = []
+                var q: OpaquePointer?
+                if sqlite3_prepare_v2(db, "SELECT metadata FROM steps WHERE metadata IS NOT NULL", -1, &q, nil) == SQLITE_OK {
+                    while sqlite3_step(q) == SQLITE_ROW, let b = sqlite3_column_blob(q, 0) {
+                        out.append(Data(bytes: b, count: Int(sqlite3_column_bytes(q, 0))))
+                    }
+                }
+                sqlite3_finalize(q)
+                stepMeta = out
+                return out
+            }
             while sqlite3_step(st) == SQLITE_ROW {
                 let idx = sqlite3_column_int64(st, 0)
                 guard let p = sqlite3_column_blob(st, 1) else { continue }
                 let blob = Data(bytes: p, count: Int(sqlite3_column_bytes(st, 1)))
                 let top = pbFields(blob)
                 guard let m1 = pbBytes(top, 1).map(pbFields),
-                      let usage = pbBytes(m1, 4).map(pbFields),
-                      let timing = pbBytes(m1, 9).map(pbFields),
-                      let t = pbBytes(timing, 4).map(pbFields),
-                      let secs = pbVarint(t, 1)
+                      let usage = pbBytes(m1, 4).map(pbFields)
                 else { continue }
+                var secsOpt: Int?
+                if let timing = pbBytes(m1, 9).map(pbFields), let t = pbBytes(timing, 4).map(pbFields) { secsOpt = pbVarint(t, 1) }
+                if secsOpt == nil, let id = pbBytes(usage, 7), !id.isEmpty {
+                    for m in loadSteps() where m.range(of: id) != nil {
+                        if let s = firstTimestamp(m) { secsOpt = s; break }
+                    }
+                }
+                guard let secs = secsOpt else { continue }
                 let model = pbBytes(m1, 19).flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 events.append(.init(
                     provider: "antigravity", key: "\(url.lastPathComponent)|\(idx)", ts: Double(secs),
@@ -137,6 +173,7 @@ enum AntigravityProvider {
             }
             HistoryStore.shared.upsert(events)
             UserDefaults.standard.set(mod.timeIntervalSince1970, forKey: key)
+        }
         }
     }
 }
@@ -211,11 +248,35 @@ enum AntigravityQuota {
         return (code, d)
     }
 
+    /// Yeni Antigravity (agy --hub) sunucusunu ~/.gemini/antigravity/daemon/hub_*.json dosyasından bulur:
+    /// dosya HTTPS portunu ve bu bilgisayardaki sunucunun oturum anahtarını verir. Süreç yaşıyorsa kullanılır.
+    private static func hubServers() -> [(pid: Int, port: Int, csrf: String)] {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/daemon")
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
+        return files.filter { $0.lastPathComponent.hasPrefix("hub_") && $0.pathExtension == "json" }.compactMap { f in
+            guard let d = try? Data(contentsOf: f), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let pid = o["pid"] as? Int, let port = o["httpsPort"] as? Int, let csrf = o["csrfToken"] as? String,
+                  kill(pid_t(pid), 0) == 0 else { return nil }
+            return (pid, port, csrf)
+        }
+    }
+
     static func fetch() async -> Result<[LimitRow], LimitError> {
-        let servers = findServers()
-        guard !servers.isEmpty else { return .failure(LimitError(message: L.t("Antigravity IDE çalışmıyor; açınca okunur"))) }
         let session = URLSession(configuration: .ephemeral, delegate: LocalTLSDelegate(), delegateQueue: nil)
         let meta = #"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#
+        let hubs = hubServers()
+        for h in hubs {
+            for method in ["RetrieveUserQuotaSummary", "GetUserStatus"] {
+                guard let (code, data) = await post(h.port, method, csrf: h.csrf, body: meta, session: session), code == 200,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                lastRaw = String(data: data, encoding: .utf8) ?? ""
+                let rows = parse(obj)
+                if !rows.isEmpty { return .success(rows) }
+            }
+        }
+        // Eski sürümler: IDE'nin dil sunucusu süreç listesinden bulunur.
+        let servers = findServers()
+        guard !servers.isEmpty || !hubs.isEmpty else { return .failure(LimitError(message: L.t("Antigravity IDE çalışmıyor; açınca okunur"))) }
 
         for s in servers {
             for port in ports(of: s.pid) {

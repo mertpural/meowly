@@ -62,7 +62,7 @@ fn render(s: f64) -> (Img, i32) {
         if i > 0 { items.push(Item::Gap(12.0)); }
         let u = snap.usage(p);
         let l = u.and_then(look::shown_limits);
-        // 5 saatlik/haftalık yoksa (Gemini günlük kota) en düşük diğer pencere tek göstergeyle, "G"/"D" etiketiyle (Mac: MenuBarLabel).
+        // 5 saatlik/haftalık yoksa en düşük diğer pencere tek göstergeyle, "G"/"D" etiketiyle (Mac: MenuBarLabel).
         let other = u.filter(|u| u.confidence != data::Confidence::None)
             .and_then(|u| u.other_rows().iter().map(|r| r.left).min_by(|a, b| a.partial_cmp(b).unwrap()));
         items.push(Item::Logo(p));
@@ -162,7 +162,6 @@ fn draw_logo(out: &mut Img, p: &str, x: f64, mid: f64, size: f64) {
     let bytes: &[u8] = match p {
         "claude" => include_bytes!("../../../Resources/Logos/claude.png"),
         "codex" => include_bytes!("../../../Resources/Logos/codex.png"),
-        "gemini" => include_bytes!("../../../Resources/Logos/gemini.png"),
         _ => include_bytes!("../../../Resources/Logos/antigravity.png"),
     };
     let src = Img::decode_png(bytes);
@@ -295,12 +294,6 @@ static TASKBAR_CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
 extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if Some(&msg) == TASKBAR_CREATED.get() {
-            // Explorer yeniden başladı: görev çubuğuna yeniden gömül.
-            STRIP.with(|s| s.borrow_mut().take());
-            start();
-            return LRESULT(0);
-        }
         match msg {
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_MOUSEMOVE => {
@@ -357,9 +350,30 @@ pub fn start() {
         use windows::Win32::UI::Accessibility::SetWinEventHook;
         let mut pid = 0u32;
         GetWindowThreadProcessId(tb, Some(&mut pid));
-        SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(location_changed), pid, 0, WINEVENT_OUTOFCONTEXT);
+        let hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(location_changed), pid, 0, WINEVENT_OUTOFCONTEXT);
+        // Kanca Explorer'ın süreç kimliğine bağlı: yeniden kurulumda eskisini bırak.
+        let old = HOOK.swap(hook.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        if old != 0 { let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(windows::Win32::UI::Accessibility::HWINEVENTHOOK(old as *mut _)); }
     }
     STRIP.with(|s| *s.borrow_mut() = Some(st));
+}
+
+static HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Şerit hâlâ canlı Shell_TrayWnd'nin çocuğu mu? Explorer ölünce şerit çocuk olarak onunla birlikte yok olur ve
+/// çocuk pencere "TaskbarCreated" yayınını almaz; bu yüzden ana (üst düzey) pencere bunu çağırır.
+/// Yalnızca IsWindow/GetParent bakar; çizim ya da pencere sayımı yapmaz. Bozuksa yeniden yaratıp gömer.
+pub fn ensure() {
+    let tb = taskbar();
+    if tb.is_invalid() { return; }
+    let ok = STRIP.with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| unsafe {
+        IsWindow(Some(st.hwnd)).as_bool() && GetParent(st.hwnd).is_ok_and(|p| p == tb)
+    })));
+    if ok != Some(false) { return; } // sağlam (ya da şu an kullanımda / hiç başlatılmamış)
+    // Yeni görev çubuğunun tepsi alanı hazır olmadan gömme; bir sonraki denetim yeniden dener.
+    if unsafe { FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), None) }.is_err() { return; }
+    if let Some(old) = STRIP.with(|s| s.borrow_mut().take()) { unsafe { let _ = DestroyWindow(old.hwnd); } }
+    start();
 }
 
 extern "system" fn location_changed(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, hwnd: HWND, id_object: i32, _: i32, _: u32, _: u32) {

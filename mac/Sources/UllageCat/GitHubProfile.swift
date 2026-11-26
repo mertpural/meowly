@@ -108,7 +108,7 @@ enum ProfileCard {
 
 /// Kullanıcının kendi profil reposuna (kullanıcıadı/kullanıcıadı) `meowly.svg` dosyasını koyar ve günceller.
 /// Ullage'in `ullage.svg` dosyasından ayrıdır; iki uygulama birbirinin kartını ezmez.
-/// Anahtar yalnızca Anahtar Zinciri'nde durur. Veri değişmediyse ya da süre dolmadıysa hiç istek gönderilmez.
+/// Anahtar yalnızca bu bilgisayarda, sana açık bir dosyada durur. Veri değişmediyse ya da süre dolmadıysa hiç istek gönderilmez.
 enum GitHubSync {
     private static let service = "com.mertpural.ullagecat.github"
     static let fileName = "meowly.svg"
@@ -127,33 +127,69 @@ enum GitHubSync {
         "[![\(AppInfo.name)](https://raw.githubusercontent.com/\(user)/\(user)/HEAD/\(fileName))](\(AppInfo.site))"
     }
 
-    // Anahtar Zinciri
-    /// Yalnızca kaydın varlığına bakar, içeriği okumaz: macOS şifre sormaz. İçerik yalnızca gönderirken okunur.
-    static var hasToken: Bool {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+    // Anahtar dosyası
+    // Anahtar Zinciri her yeni sürümde (kod imzası uygulama bazlı değişince) yeniden izin sorduğu için anahtar yalnızca sana
+    // açık (0600) bir dosyada tutulur: ~/Library/Application Support/UllageCat/github-token. Anahtar yalnızca tek repoya
+    // içerik yazma izni verir. Eski sürümde Anahtar Zinciri'ne kaydedilmişse bir kez dosyaya taşınır.
+    private static let legacyService = "com.mertpural.ullagecat.github"
+    private static var tokenFile: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/UllageCat/github-token")
+    }
+    private static var legacyExists: Bool {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacyService,
                                 kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var out: AnyObject?
         return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess
     }
+    /// Kaydın varlığına bakar, içeriği okumaz (eski Anahtar Zinciri kaydı için de macOS şifre sormaz).
+    static var hasToken: Bool { FileManager.default.fileExists(atPath: tokenFile.path) || legacyExists }
+
     static func token() -> String? {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+        if let d = try? Data(contentsOf: tokenFile), let t = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        // Eski kayıt: bir kez okunur (macOS bir kez sorabilir), dosyaya yazılır ve Anahtar Zinciri'nden silinir.
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacyService,
                                 kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data,
+              let t = String(data: data, encoding: .utf8), !t.isEmpty else { return nil }
+        if write(t) { deleteLegacy() }
+        return t
+    }
+    @discardableResult
+    private static func write(_ t: String) -> Bool {
+        let fm = FileManager.default
+        let dir = tokenFile.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Önce yalnızca sahibin okuyabildiği boş dosya, sonra içerik: anahtar hiçbir anda başkasınca okunabilir olmaz.
+        guard fm.createFile(atPath: tokenFile.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { return false }
+        do { try Data(t.utf8).write(to: tokenFile, options: .atomic) } catch { return false }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFile.path)
+        return true
     }
     static func saveToken(_ t: String) {
         deleteToken()
         guard !t.isEmpty else { return }
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecValueData as String: Data(t.utf8)]
-        SecItemAdd(q as CFDictionary, nil)
+        write(t)
+    }
+    private static func deleteLegacy() {
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacyService] as CFDictionary)
     }
     static func deleteToken() {
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+        try? FileManager.default.removeItem(at: tokenFile)
+        deleteLegacy()
     }
 
     private static func setStatus(_ s: String) { d.set(s, forKey: "ghStatus") }
+
+    /// 401: anahtar GitHub'a tanıtılamadı (silinmiş, süresi dolmuş ya da yanlış yapıştırılmış). 403: anahtar tanındı ama bu repoya
+    /// ya da "Contents: Read and write" iznine sahip değil. GitHub'ın kendi açıklaması da eklenir.
+    private static func authMessage(_ code: Int, _ data: Data) -> String {
+        let gh = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["message"] as? String ?? ""
+        let why = code == 401
+            ? L.t("GitHub anahtarı tanınmadı (silinmiş, süresi dolmuş ya da yanlış yapıştırılmış).")
+            : L.f("GitHub anahtarının bu repoya yazma izni yok: anahtarda %@/%@ reposu seçili olmalı ve \"Contents\" izni \"Read and write\" olmalı.", user, user)
+        return gh.isEmpty ? "\(why) (\(code))" : "\(why) (\(code): \(gh.prefix(100)))"
+    }
 
     /// Arka planda çağrılır: süresi geldiyse ve kart değiştiyse gönderir.
     static func syncIfDue() async {
@@ -198,12 +234,12 @@ enum GitHubSync {
             else if gcode == 404 {
                 // Dosya yoksa sorun değil; repo da yoksa PUT 404 döner.
             } else if gcode == 401 || gcode == 403 {
-                let m = L.t("GitHub anahtarı geçersiz ya da yetkisiz (repo içeriğine yazma izni gerekir)")
+                let m = authMessage(gcode, gd)
                 setStatus(m); return m
             }
             var body: [String: Any] = ["message": "\(AppInfo.name) profil kartı", "content": Data(svg.utf8).base64EncodedString()]
             if let sha { body["sha"] = sha }
-            let (_, pr) = try await URLSession.shared.data(for: req("PUT", body: try JSONSerialization.data(withJSONObject: body)))
+            let (pd, pr) = try await URLSession.shared.data(for: req("PUT", body: try JSONSerialization.data(withJSONObject: body)))
             let code = (pr as? HTTPURLResponse)?.statusCode ?? 0
             switch code {
             case 200, 201:
@@ -214,7 +250,7 @@ enum GitHubSync {
                 let m = L.f("%@/%@ reposu bulunamadı. GitHub'da bu adla bir repo aç (README'li, herkese açık).", user, user)
                 setStatus(m); return m
             case 401, 403:
-                let m = L.t("GitHub anahtarı geçersiz ya da yetkisiz (repo içeriğine yazma izni gerekir)")
+                let m = authMessage(code, pd)
                 setStatus(m); return m
             default:
                 let m = L.f("GitHub hatası (%lld)", code)
@@ -282,7 +318,7 @@ struct GitHubProfileSettings: View {
             SettingRow(title: L.t("GitHub kullanıcı adı"), subtitle: L.t("Resim, kullanıcıadı/kullanıcıadı adlı profil reposuna yüklenir. Repo yoksa GitHub'da bu adla boş bir herkese açık repo aç.")) {
                 TextField("kullanıcıadı", text: $m.user).textFieldStyle(.roundedBorder).frame(width: 180)
             }
-            SettingRow(title: L.t("GitHub anahtarı"), subtitle: L.t("GitHub > Settings > Developer settings > Fine-grained tokens: yalnızca bu profil reposunu seç, izin olarak Contents: Read and write ver. Anahtar yalnızca bu Mac'in Anahtar Zinciri'nde durur.")) {
+            SettingRow(title: L.t("GitHub anahtarı"), subtitle: L.t("GitHub > Settings > Developer settings > Fine-grained tokens: yalnızca bu profil reposunu seç, izin olarak Contents: Read and write ver. Anahtar yalnızca bu Mac'te, sana açık bir dosyada durur.")) {
                 if m.hasToken {
                     HStack(spacing: 8) {
                         Text(L.t("Kayıtlı")).font(t.font(12)).foregroundStyle(t.sub)

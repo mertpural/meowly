@@ -27,7 +27,6 @@ pub fn provider_color(p: &str) -> Rgb {
     match p {
         "claude" => c((0.85, 0.47, 0.31), (0.93, 0.55, 0.38)),
         "codex" => c((0.32, 0.30, 0.33), (0.72, 0.72, 0.72)),
-        "gemini" => (120, 158, 214),
         "antigravity" => c((0.20, 0.29, 0.62), (0.42, 0.53, 0.88)),
         "opencode" => (120, 184, 143),
         "kimi" => (163, 135, 214),
@@ -37,7 +36,7 @@ pub fn provider_color(p: &str) -> Rgb {
 }
 
 pub fn provider_name(p: &str) -> &'static str {
-    match p { "claude" => "Claude", "codex" => "Codex", "gemini" => "Gemini", "antigravity" => "Antigravity", "opencode" => "OpenCode", "kimi" => "Kimi", "cline" => "Cline", _ => "?" }
+    match p { "claude" => "Claude", "codex" => "Codex", "antigravity" => "Antigravity", "opencode" => "OpenCode", "kimi" => "Kimi", "cline" => "Cline", _ => "?" }
 }
 
 /// "2s 21dk" / "2g 18s" / "5dk".

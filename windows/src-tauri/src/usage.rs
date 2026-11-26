@@ -47,7 +47,7 @@ pub async fn usage_page(range: String, project_days: i64) -> Value {
     let points: Vec<Value> = store::series(since, hourly).into_iter()
         .map(|(b, p, m, t)| json!({ "b": b, "p": p, "m": if m.is_empty() { "?".into() } else { m }, "t": t })).collect();
 
-    let colors: serde_json::Map<String, Value> = ["claude", "codex", "gemini", "antigravity"].iter()
+    let colors: serde_json::Map<String, Value> = ["claude", "codex", "antigravity"].iter()
         .map(|p| (look::provider_name(p).to_string(), Value::String(look::hex(look::provider_color(p))))).collect();
     let s = settings::get();
     json!({
@@ -66,7 +66,7 @@ pub async fn usage_page(range: String, project_days: i64) -> Value {
         "since": since,
         "now": now,
         "colors": colors,
-        "providerColors": (["claude", "codex", "gemini", "antigravity", "opencode", "kimi", "cline"].iter().map(|p| (p.to_string(), Value::String(look::hex(look::provider_color(p))))).collect::<serde_json::Map<String, Value>>()),
+        "providerColors": (["claude", "codex", "antigravity", "opencode", "kimi", "cline"].iter().map(|p| (p.to_string(), Value::String(look::hex(look::provider_color(p))))).collect::<serde_json::Map<String, Value>>()),
     })
 }
 

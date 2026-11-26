@@ -23,7 +23,7 @@ pub struct Limits {
     pub source: Source,
 }
 
-/// 5 saatlik/haftalık dışındaki pencereler (Gemini günlük kota, Antigravity model grupları). Mac: LimitRow.
+/// 5 saatlik/haftalık dışındaki pencereler (Antigravity model grupları). Mac: LimitRow.
 #[derive(Clone, Debug, Default)]
 pub struct Row { pub title: String, pub left: f64, pub reset: Option<f64> }
 
@@ -43,7 +43,6 @@ pub struct ProviderUsage {
 pub struct Snapshot {
     pub claude: Option<ProviderUsage>,
     pub codex: Option<ProviderUsage>,
-    pub gemini: Option<ProviderUsage>,
     pub antigravity: Option<ProviderUsage>,
     /// Ek araçlar (OpenCode, Kimi, Cline/Roo): yalnızca bilgisayarda izi varsa (Mac: ExtraProviders.present).
     pub extras: Vec<(&'static str, ProviderUsage)>,
@@ -57,14 +56,14 @@ fn snap() -> &'static Mutex<Snapshot> {
 
 pub fn snapshot() -> Snapshot { snap().lock().unwrap().clone() }
 
-/// Mac'teki sağlayıcı sırası: dört çekirdek, sonra ek araçlar.
-pub const CORE: [&str; 4] = ["claude", "codex", "gemini", "antigravity"];
+/// Mac'teki sağlayıcı sırası: üç çekirdek, sonra ek araçlar.
+pub const CORE: [&str; 3] = ["claude", "codex", "antigravity"];
 
 impl Snapshot {
     pub fn usage(&self, p: &str) -> Option<&ProviderUsage> {
         match p {
             "claude" => self.claude.as_ref(), "codex" => self.codex.as_ref(),
-            "gemini" => self.gemini.as_ref(), "antigravity" => self.antigravity.as_ref(),
+            "antigravity" => self.antigravity.as_ref(),
             _ => self.extras.iter().find(|e| e.0 == p).map(|e| &e.1),
         }
     }
@@ -105,9 +104,8 @@ pub fn read_all() {
     let _ = &s;
     out.claude = Some(claude::read());
     out.codex = Some(codex::read());
-    // Gemini yalnızca açıksa okunur (Google'a Gemini CLI oturumuyla istek gider). Antigravity'nin token'ları yerel kayıtlardan
+    // Antigravity'nin token'ları yerel kayıtlardan
     // her zaman, kotası yerel dil sunucusundan yalnızca açıksa okunur. Ek araçlar yalnızca izi varsa.
-    if s.is_enabled("gemini") { out.gemini = Some(crate::gemini::read()); }
     out.antigravity = Some(crate::antigravity::read(s.is_enabled("antigravity")));
     out.extras = crate::extras::read_present();
     *snap().lock().unwrap() = out;

@@ -22,7 +22,6 @@ mod update;
 mod starter;
 mod tour;
 mod github;
-mod gemini;
 mod antigravity;
 mod extras;
 mod calendar;
@@ -39,6 +38,9 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Şerit gözcüsünün zamanlayıcı kimliği (ana pencerede, 5 sn).
+const STRIP_WATCHDOG: usize = 0x5701;
+
 /// Ana sürecin gizli penceresi: arayüz sürecinden ve tepsi simgesinden gelen mesajlar.
 extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
@@ -53,7 +55,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         ipc::WM_IPC_HELLO => ipc::write_ui_state(),
         ipc::WM_IPC_NOTIFY_TEST => { std::thread::spawn(notify::demo); }
         tray::WM_TRAY => tray::on_message(lp),
-        m if m == tc => tray::add(),
+        m if m == tc => { tray::add(); strip::ensure(); }
+        WM_TIMER if wp.0 == STRIP_WATCHDOG => strip::ensure(),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
@@ -67,7 +70,7 @@ fn run_main() {
         let _m = CreateMutexW(None, true, windows::core::w!("Local\\MeowlyMainAlive"));
         if GetLastError() == ERROR_ALREADY_EXISTS { return; }
         let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        ipc::create_main_window(Some(main_proc));
+        let main_hwnd = ipc::create_main_window(Some(main_proc));
         // Geliştirme: bellek ölçümü için parçalar ayrı ayrı kapatılabilir.
         if std::env::var_os("MEOWLY_NOWATCH").is_none() { sense::start_ai_watch(); }
         if std::env::var_os("MEOWLY_NOCAT").is_none() { cat::start(); }
@@ -89,7 +92,10 @@ fn run_main() {
             if tour::star_due(sense::now_secs()) { ipc::spawn_ui("prompt:star"); }
         });
         if std::env::var_os("MEOWLY_NOTRAY").is_none() { tray::add(); }
-        if std::env::var_os("MEOWLY_NOSTRIP").is_none() { strip::start(); }
+        if std::env::var_os("MEOWLY_NOSTRIP").is_none() {
+            strip::start();
+            SetTimer(Some(main_hwnd), STRIP_WATCHDOG, 5000, None);
+        }
         update::check_pending();
         data::start(cat::notify);
         if std::env::var_os("MEOWLY_NOLOG").is_none() { activity::start(); }

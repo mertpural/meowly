@@ -85,13 +85,19 @@ fn pb_varint(f: &[(u64, Wire<'_>)], n: u64) -> Option<i64> {
     f.iter().find_map(|(k, w)| match w { Wire::Varint(v) if *k == n => Some(*v as i64), _ => None })
 }
 
-fn conv_dir() -> PathBuf {
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".gemini").join("antigravity-ide").join("conversations")
+/// Eski (IDE) ve yeni (agy) konuşma klasörleri. Aynı konuşma ikisinde de olabilir; olay anahtarı dosya adına bağlı, upsert tekilleştirir.
+fn conv_dirs() -> Vec<(&'static str, PathBuf)> {
+    let g = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".gemini");
+    vec![("ide", g.join("antigravity-ide").join("conversations")), ("agy", g.join("antigravity").join("conversations"))]
 }
 
 /// Değişen veritabanlarını okur. WAL kipindeki dosya salt okunur açılamadığı için geçici bir kopya üzerinde çalışılır.
 fn ingest() {
-    let Ok(rd) = std::fs::read_dir(conv_dir()) else { return };
+    for (tag, dir) in conv_dirs() { ingest_dir(tag, &dir); }
+}
+
+fn ingest_dir(tag: &str, dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
     let tmp = std::env::temp_dir().join("meowly-ag");
     let _ = std::fs::create_dir_all(&tmp);
     for e in rd.flatten() {
@@ -103,7 +109,7 @@ fn ingest() {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         let wal = PathBuf::from(format!("{}-wal", p.display()));
         let modt = m(&p).max(m(&wal));
-        let key = format!("agMod_{name}");
+        let key = if tag == "ide" { format!("agMod_{name}") } else { format!("agMod_{tag}_{name}") };
         if modt <= store::kv_f64(&key) { continue; }
         let copy = tmp.join(&name);
         for suf in ["", "-wal", "-shm"] {
@@ -125,12 +131,20 @@ fn read_db(path: &std::path::Path, name: &str) -> Option<Vec<store::Event>> {
     let mut st = c.prepare("SELECT idx, data FROM gen_metadata").ok()?;
     let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))).ok()?;
     let mut out = Vec::new();
+    let mut steps: Option<Vec<Vec<u8>>> = None; // konuşma başına bir kez, gerekirse yüklenir
     for (idx, blob) in rows.flatten() {
         let top = pb_fields(&blob);
         let Some(m1) = pb_bytes(&top, 1).map(pb_fields) else { continue };
-        let (Some(usage), Some(timing)) = (pb_bytes(&m1, 4).map(pb_fields), pb_bytes(&m1, 9).map(pb_fields)) else { continue };
-        let Some(t) = pb_bytes(&timing, 4).map(pb_fields) else { continue };
-        let Some(secs) = pb_varint(&t, 1) else { continue };
+        let Some(usage) = pb_bytes(&m1, 4).map(pb_fields) else { continue };
+        let mut secs = pb_bytes(&m1, 9).map(pb_fields).and_then(|tm| pb_bytes(&tm, 4).map(pb_fields)).and_then(|t| pb_varint(&t, 1));
+        // Yeni biçimde bazı kayıtlarda zaman yok: aynı kimlik (usage alan 7) steps.metadata blob'larında, zaman orada.
+        if secs.is_none() {
+            if let Some(id) = pb_bytes(&usage, 7).filter(|i| !i.is_empty()) {
+                let steps = steps.get_or_insert_with(|| load_steps(&c));
+                secs = steps.iter().find(|m| find_sub(m, id)).and_then(|m| first_timestamp(m, 0));
+            }
+        }
+        let Some(secs) = secs else { continue };
         let model = pb_bytes(&m1, 19).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("").to_string();
         out.push(store::Event {
             provider: "antigravity", key: format!("{name}|{idx}"), ts: secs as f64, model,
@@ -140,6 +154,26 @@ fn read_db(path: &std::path::Path, name: &str) -> Option<Vec<store::Event>> {
         });
     }
     Some(out)
+}
+
+fn load_steps(c: &rusqlite::Connection) -> Vec<Vec<u8>> {
+    let Ok(mut st) = c.prepare("SELECT metadata FROM steps WHERE metadata IS NOT NULL") else { return Vec::new() };
+    let Ok(rows) = st.query_map([], |r| r.get::<_, Vec<u8>>(0)) else { return Vec::new() };
+    rows.flatten().collect()
+}
+
+fn find_sub(h: &[u8], n: &[u8]) -> bool { !n.is_empty() && h.windows(n.len()).any(|w| w == n) }
+
+/// İlk makul unix saniyesi (2020–2100): alanları gezer, bytes ise en çok 3 kat içine iner (Mac: firstTimestamp).
+fn first_timestamp(d: &[u8], depth: u32) -> Option<i64> {
+    for (_, w) in pb_fields(d) {
+        match w {
+            Wire::Varint(v) if v > 1_577_836_800 && v < 4_102_444_800 => return Some(v as i64),
+            Wire::Bytes(b) if depth < 3 => { if let Some(t) = first_timestamp(b, depth + 1) { return Some(t); } }
+            _ => {}
+        }
+    }
+    None
 }
 
 // MARK: Kota (yerel dil sunucusu)
@@ -262,9 +296,42 @@ fn post(port: u16, method: &str, csrf: &str, body: &str) -> Option<(u32, Vec<u8>
     }
 }
 
+/// Yeni `agy --hub` süreci: sunucu bilgisi %USERPROFILE%\.geminintigravity\daemon\hub_*.json içinde
+/// (pid, httpsPort, httpPort, csrfToken). Anahtar yalnızca bellekte, yerel sunucuya gider.
+fn hub_rows() -> Option<Vec<Row>> {
+    let dir = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".gemini").join("antigravity").join("daemon");
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if !(n.starts_with("hub_") && n.ends_with(".json")) { continue; }
+        let Some(v) = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
+        let (Some(csrf), Some(port)) = (v["csrfToken"].as_str(), v["httpsPort"].as_u64().filter(|p| *p > 0 && *p < 65536)) else { continue };
+        if let Some(pid) = v["pid"].as_u64() { if !pid_alive(pid as u32) { continue; } }
+        let meta = r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#;
+        for method in ["RetrieveUserQuotaSummary", "GetUserStatus"] {
+            let Some((200, data)) = post(port as u16, method, csrf, meta) else { continue };
+            let Ok(obj) = serde_json::from_slice::<Value>(&data) else { continue };
+            let rows = parse(&obj);
+            if !rows.is_empty() { return Some(rows); }
+        }
+    }
+    None
+}
+
+fn pid_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let alive = WaitForSingleObject(h, 0).0 == 0x102; // WAIT_TIMEOUT: süreç hâlâ çalışıyor
+        let _ = CloseHandle(h);
+        alive
+    }
+}
+
 fn quota_rows() -> Result<Vec<Row>, String> {
+    if let Some(rows) = hub_rows() { return Ok(rows); }
     let servers = find_servers();
-    if servers.is_empty() { return Err(l10n::t("Antigravity IDE çalışmıyor; açınca okunur")); }
+    if servers.is_empty() { return Err(l10n::t("Antigravity çalışmıyor; açınca okunur")); }
     let meta = r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#;
     for s in &servers {
         for port in ports_of(s.pid) {
@@ -327,6 +394,33 @@ mod tests {
         assert_eq!(r[0].title, "Claude + GPT · 5 saatlik");
         assert_eq!(r[1].title, "Claude + GPT · Haftalık");
         assert!(r[0].reset.is_some());
+    }
+    fn varint(mut v: u64) -> Vec<u8> { let mut o = vec![]; loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { o.push(b); break } o.push(b | 0x80); } o }
+    fn field_bytes(n: u8, b: &[u8]) -> Vec<u8> { let mut o = vec![(n << 3) | 2]; o.extend(varint(b.len() as u64)); o.extend_from_slice(b); o }
+    fn field_varint(n: u8, v: u64) -> Vec<u8> { let mut o = vec![n << 3]; o.extend(varint(v)); o }
+
+    /// Yeni biçim: gen_metadata'da zaman yok; kimlik ile steps.metadata içinde bulunur.
+    #[test]
+    fn new_format_timestamp_from_steps() {
+        let id = b"nYAEa6abcdefghijklmnopq"; // 23 karakter
+        let mut usage = field_varint(1, 10); usage.extend(field_varint(3, 5)); usage.extend(field_bytes(7, id));
+        let m1 = field_bytes(4, &usage);
+        let gen = field_bytes(1, &m1);
+        // steps.metadata: alan 1 → alan 1 varint zaman, alan 9 → alan 7 kimlik
+        let step = { let mut s = field_bytes(1, &field_varint(1, 1_790_000_000)); s.extend(field_bytes(9, &field_bytes(7, id))); s };
+        let other = field_bytes(1, &field_varint(1, 1_700_000_000));
+        let dir = std::env::temp_dir().join("meowly-ag-test"); let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("t.db"); let _ = std::fs::remove_file(&db);
+        { let c = rusqlite::Connection::open(&db).unwrap();
+          c.execute_batch("CREATE TABLE gen_metadata(idx integer primary key, data blob, size integer); CREATE TABLE steps(idx integer primary key, metadata blob);").unwrap();
+          c.execute("INSERT INTO gen_metadata VALUES(0, ?1, 0)", [&gen]).unwrap();
+          c.execute("INSERT INTO steps VALUES(0, ?1)", [&other]).unwrap();
+          c.execute("INSERT INTO steps VALUES(1, ?1)", [&step]).unwrap(); }
+        let ev = read_db(&db, "t.db").unwrap();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].ts as i64, 1_790_000_000);
+        assert_eq!((ev[0].input, ev[0].output), (10, 5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn protobuf() {

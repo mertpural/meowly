@@ -17,7 +17,7 @@ const SET_KEYS = ["%@ sürümüne güncelle", "Denetleniyor…", "İndiriliyor�
   "Claude oturumunu otomatik yenile", "Claude pencere başlatıcı",
   "Otomatik yenileme", "Verilerin arka planda ne sıklıkla okunacağı. Yerel kayıtlar (token geçmişi, Codex, Antigravity) her yenilemede okunur, 15 saniye bile sorun olmaz.",
   "15 saniye", "30 saniye", "1 dakika", "2 dakika", "5 dakika", "10 dakika", "15 dakika", "Yalnızca elle", "Şimdi senkronize et", "Son senkron: %@", "Henüz okunmadı.",
-  "Senkronize et", "Kaynak başına sınırlar", "Gemini kotası: en sık 2 dakikada bir.", "Antigravity limiti: IDE açıksa her yenilemede yerel sunucudan okunur, kapalıysa okunamaz.",
+  "Senkronize et", "Kaynak başına sınırlar", "Antigravity limiti: IDE açıksa her yenilemede yerel sunucudan okunur, kapalıysa okunamaz.",
   "Codex ve token geçmişi: yerel dosyalardan, her yenilemede.",
   "NOT ALIR", "ASLA ALMAZ", "hangi uygulamada ne kadar kaldığın", "pencere başlıkları (dosya, belge adı)", "tarayıcıda yalnızca site adı (github.com gibi)",
   "projelerinde kaç dosya değişikliği oldu", "takvimdeki toplantıların", "ekran görüntüsü ya da ekran kaydı", "bastığın tuşlar, yazdığın metinler",
@@ -32,7 +32,7 @@ const SET_KEYS = ["%@ sürümüne güncelle", "Denetleniyor…", "İndiriliyor�
   "Meowly'yi beğendiysen bir yıldız başkalarının da bulmasına yardım eder. Hata ya da fikir için de buraya yazabilirsin.", "⭐ Yıldız ver", "Hata bildir",
   "Veri doğruluğu etiketleri", "Sağlayıcının kendi verisi ya da kayıtlardan birebir.", "Tahmin ya da kayıt yapısından çözümlenmiş alanlar.",
   "Kaynak yok ya da erişilemedi; uydurma değer gösterilmez.", "Veri kaynakları", "Codex: ~/.codex oturum kayıtları (limit ve token)",
-  "Antigravity: yerel konuşma veritabanı (token), yerel dil sunucusu (limit)", "Gemini: Google Code Assist kota API'si (Gemini CLI oturumuyla)",
+  "Antigravity: yerel konuşma veritabanı (token), yerel dil sunucusu (limit)",
   "Çalışıyor", "Bu sağlayıcı Windows sürümünde henüz okunmuyor."];
 
 const SX = { tab: "appearance", data: null, name: null, gh: "", confirm: false, note: "", ghStatus: "", menuOpen: false, msg: "" };
@@ -167,7 +167,7 @@ function tabSync(s) {
   const menu = `<span class="pxmenu"><button class="btn px" data-menu="1">${T.t(cur[0])}  ▾</button>${SX.menuOpen ? `<span class="px mlist">${INTERVALS.map(([l, v]) => `<a data-seg="sync_interval" data-v="${v}">${T.t(l)}</a>`).join("")}</span>` : ""}</span>`;
   let out = srow(T.t("Otomatik yenileme"), T.t("Verilerin arka planda ne sıklıkla okunacağı. Yerel kayıtlar (token geçmişi, Codex, Antigravity) her yenilemede okunur, 15 saniye bile sorun olmaz."), menu);
   out += srow(T.t("Şimdi senkronize et"), d.updatedAt ? T.f("Son senkron: %@", d.updatedAt) : T.t("Henüz okunmadı."), `<button class="btn px" data-sync="1">${T.t("Senkronize et")}</button>`);
-  out += `<div class="px scard2 limits"><b>${T.t("Kaynak başına sınırlar")}</b><span>${T.t(TXT.claudeLimit)}</span><span>${T.t("Gemini kotası: en sık 2 dakikada bir.")}</span>
+  out += `<div class="px scard2 limits"><b>${T.t("Kaynak başına sınırlar")}</b><span>${T.t(TXT.claudeLimit)}</span>
     <span>${T.t("Antigravity limiti: IDE açıksa her yenilemede yerel sunucudan okunur, kapalıysa okunamaz.")}</span><span>${T.t("Codex ve token geçmişi: yerel dosyalardan, her yenilemede.")}</span></div>`;
   return out;
 }
@@ -209,7 +209,7 @@ function tabAbout(s) {
     <div class="row" style="gap:8px">${confTag("estimate")}<span>${T.t("Tahmin ya da kayıt yapısından çözümlenmiş alanlar.")}</span></div>
     <div class="row" style="gap:8px">${confTag("none")}<span>${T.t("Kaynak yok ya da erişilemedi; uydurma değer gösterilmez.")}</span></div></div>`;
   out += `<div class="px scard2 labels"><b>${T.t("Veri kaynakları")}</b><span>${T.t(TXT.claudeSrc)}</span><span>${T.t("Codex: ~/.codex oturum kayıtları (limit ve token)")}</span>
-    <span>${T.t("Antigravity: yerel konuşma veritabanı (token), yerel dil sunucusu (limit)")}</span><span>${T.t("Gemini: Google Code Assist kota API'si (Gemini CLI oturumuyla)")}</span></div>`;
+    <span>${T.t("Antigravity: yerel konuşma veritabanı (token), yerel dil sunucusu (limit)")}</span></div>`;
   return out;
 }
 

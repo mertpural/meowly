@@ -91,7 +91,7 @@ function logo(p, size) {
 /** Bu bilgisayarda hiçbir yapay zekâ aracının izi yoksa sayfaların başında çıkan uyarı (boş sayfa yerine).
  *  Durum `get_state` → `detected` listesinden gelir; liste doluysa hiçbir şey çizilmez. */
 const NOTOOLS_KEYS = ["Bu bilgisayarda yapay zekâ aracı bulunamadı",
-  "Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Kimi ya da Cline kullanmaya başlayınca Tonti burayı kendiliğinden doldurur. Hangisinin kurulu olmadığını Ayarlar → Sağlayıcılar'da görebilirsin.",
+  "Claude Code, Codex, Antigravity, OpenCode, Kimi ya da Cline kullanmaya başlayınca Tonti burayı kendiliğinden doldurur. Hangisinin kurulu olmadığını Ayarlar → Sağlayıcılar'da görebilirsin.",
   "SAĞLAYICILAR"];
 function noToolsBanner(st) {
   if (!st || !Array.isArray(st.detected) || st.detected.length) return "";

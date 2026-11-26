@@ -179,8 +179,6 @@ pub async fn settings_page() -> Value {
                 "hint": l10n::t("Codex'i hiç kullanmadıysan bu normal. Kullanınca kendiliğinden görünür.") }),
         json!({ "ok": limit_of("codex") == "exact", "title": l10n::t("Codex limiti okunuyor"),
                 "hint": l10n::t("Codex ile bir mesaj yazınca limit değeri kayıtlara düşer.") }),
-        json!({ "ok": home().join(".gemini").join("oauth_creds.json").exists(), "title": l10n::t("Gemini CLI oturumu var"),
-                "hint": l10n::t("Gemini istemiyorsan boş bırak. Kullanacaksan terminalde `gemini` çalıştırıp giriş yap.") }),
     ];
     let styles = ["percent", "bar", "barPercent", "ring", "dot", "battery", "segments"];
     let previews: serde_json::Map<String, Value> = styles.iter().map(|st| (st.to_string(), Value::String(png_url(&crate::strip::glyph_preview_png(st, 2.0))))).collect();

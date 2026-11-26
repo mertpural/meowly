@@ -422,7 +422,6 @@ struct AboutPage: View {
             Text(L.t("Claude: ~/.claude kayıtları (token), Anthropic kullanım uç noktası (limit)")).font(t.font(12)).foregroundStyle(t.sub)
             Text(L.t("Codex: ~/.codex oturum kayıtları (limit ve token)")).font(t.font(12)).foregroundStyle(t.sub)
             Text(L.t("Antigravity: yerel konuşma veritabanı (token), yerel dil sunucusu (limit)")).font(t.font(12)).foregroundStyle(t.sub)
-            Text(L.t("Gemini: Google Code Assist kota API'si (Gemini CLI oturumuyla)")).font(t.font(12)).foregroundStyle(t.sub)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(t, padding: 16)
@@ -453,7 +452,6 @@ struct SyncPage: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L.t("Kaynak başına sınırlar")).font(t.font(13, .semibold))
             Text(L.t("Claude limit yüzdesi: Claude Code kuruluysa bu bilgisayarda Claude kullanırken onun komutuyla en sık 5 dakikada bir ölçülür. Kullanmasan da bilgisayar başındaysan 15 dakikada bir Anthropic'in kullanım adresinden okunur (Claude'u telefonda ya da tarayıcıda kullandıysan da güncel kalsın diye; bu okuma limitinden harcamaz). \"Senkronize et\" hemen okur. Claude Code yoksa adrese en sık 1 dakikada bir sorulur. Arada son alınan değer gösterilir, yenilenen pencereler hemen %100 olur."))
-            Text(L.t("Gemini kotası: en sık 2 dakikada bir."))
             Text(L.t("Antigravity limiti: IDE açıksa her yenilemede yerel sunucudan okunur, kapalıysa okunamaz."))
             Text(L.t("Codex ve token geçmişi: yerel dosyalardan, her yenilemede."))
         }

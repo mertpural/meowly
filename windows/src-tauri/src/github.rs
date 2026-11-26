@@ -50,14 +50,13 @@ pub fn svg(split: bool, dark: bool, now: f64) -> String {
         match p {
             "claude" => "#d97850",
             "codex" => if dark { "#b8b8b8" } else { "#524d54" },
-            "gemini" => "#78a0d6",
             "antigravity" => if dark { "#6b87e0" } else { "#334a9e" },
             "opencode" => "#78b88f", "kimi" => "#a387d6", "cline" => "#dbc266",
             _ => scale[3],
         }
     };
-    let order = ["claude", "codex", "gemini", "antigravity", "opencode", "kimi", "cline"];
-    let names = [("claude", "Claude"), ("codex", "Codex"), ("gemini", "Gemini"), ("antigravity", "Antigravity")];
+    let order = ["claude", "codex", "antigravity", "opencode", "kimi", "cline"];
+    let names = [("claude", "Claude"), ("codex", "Codex"), ("antigravity", "Antigravity")];
     let opacity = [0.0, 0.4, 0.6, 0.8, 1.0];
 
     let (cell, gap, left, top) = (11i64, 3i64, 20i64, 52i64);
@@ -167,13 +166,21 @@ pub fn push(force: bool) -> String {
         .set("Accept", "application/vnd.github+json")
         .set("X-GitHub-Api-Version", "2022-11-28")
         .set("User-Agent", "Meowly");
-    let denied = || { let m = l10n::t("GitHub anahtarı geçersiz ya da yetkisiz (repo içeriğine yazma izni gerekir)"); set_status(&m); m };
+    // 401 (anahtar geçersiz/süresi dolmuş) ve 403 (izin yok/sınır) ayrı söylenir; GitHub'ın kendi açıklaması eklenir.
+    let denied = |code: u16, resp: ureq::Response| {
+        let why = resp.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["message"].as_str().map(|m| m.chars().take(160).collect::<String>())).unwrap_or_default();
+        let base = if code == 401 { l10n::t("GitHub anahtarı geçersiz ya da süresi dolmuş (401). Yeni bir anahtar oluşturup Ayarlar'a yapıştır.") }
+            else { l10n::t("GitHub bu isteğe izin vermedi (403). Anahtarın repo içeriğine yazma izni olmalı; ya da istek sınırına takılmış olabilirsin.") };
+        let m = if why.is_empty() { base } else { format!("{base} GitHub: {why}") };
+        set_status(&m); m
+    };
     // Var olan dosyanın özeti (güncellemek için gerekir). Dosya yoksa sorun değil; repo da yoksa PUT 404 döner.
     let mut sha: Option<String> = None;
     match req("GET").call() {
         Ok(r) => { sha = r.into_string().ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["sha"].as_str().map(String::from)); }
         Err(ureq::Error::Status(404, _)) => {}
-        Err(ureq::Error::Status(401 | 403, _)) => return denied(),
+        Err(ureq::Error::Status(c @ (401 | 403), r)) => return denied(c, r),
         Err(ureq::Error::Status(..)) => {}
         Err(_) => { let m = l10n::t("GitHub'a bağlanılamadı"); set_status(&m); return m; }
     }
@@ -185,7 +192,7 @@ pub fn push(force: bool) -> String {
             l10n::t("Gönderildi")
         }
         Err(ureq::Error::Status(404, _)) => l10n::f("%@/%@ reposu bulunamadı. GitHub'da bu adla bir repo aç (README'li, herkese açık).", &[user.clone(), user.clone()]),
-        Err(ureq::Error::Status(401 | 403, _)) => return denied(),
+        Err(ureq::Error::Status(c @ (401 | 403), r)) => return denied(c, r),
         Err(ureq::Error::Status(c, _)) => l10n::f("GitHub hatası (%lld)", &[c.to_string()]),
         Err(_) => l10n::t("GitHub'a bağlanılamadı"),
     };
