@@ -117,6 +117,13 @@ function tabMenubar(s) {
   let out = `<div class="px scard2"><span class="lbl">${T.t("ÖNİZLEME")}</span><div class="row" style="gap:14px">
     ${d.strip ? `<span class="prevbg" style="background:${d.dark ? "#4d4d4d" : "#cccccc"}"><img src="${d.strip}" style="height:18px"></span>` : ""}
     <span class="sub" style="font-size:11px">${T.t("Soldaki kısım menüyü açar, sağdaki kutu Tonti'yi kutuya koyar ya da masaüstüne çıkarır.")}</span></div></div>`;
+  const mons = d.monitors || [];
+  if (mons.length > 1) {
+    const curM = mons.find(m => m.id === s.strip_monitor && !m.primary) || mons.find(m => m.primary) || mons[0];
+    const opts = mons.map(m => `<a data-seg="strip_monitor" data-v="${m.primary ? "" : esc(m.id)}">${esc(m.label)}</a>`).join("");
+    const menuM = `<span class="pxmenu"><button class="btn px" data-menu="1">${esc(curM.label)}  ▾</button>${SX.menuOpen ? `<span class="px mlist">${opts}</span>` : ""}</span>`;
+    out += srow(T.t("Şerit hangi ekranda"), T.t("Seçtiğin ekranın görev çubuğunda durur. Ekran çıkarılırsa ana ekrana geçer, takılınca geri döner."), menuM);
+  }
   out += srow(T.t("Etiketleri göster"), T.t("5 saatlik için \"5s\", haftalık için \"H\", günlük kota için \"G\". Aynı yüzdeler olsa bile hangisi olduğu anlaşılır."), sw("show_tags", s.show_tags));
   out += srow(T.t("5 saatlik limit"), T.t("Görev çubuğunda göster."), sw("show_five", s.show_five));
   if (s.show_five) out += styleGrid("style_five", s.style_five);

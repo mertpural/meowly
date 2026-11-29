@@ -319,6 +319,7 @@ enum L {
             "Token fields (input, cache write, output, cache read) were inferred from the log structure; Antigravity publishes no official schema, so these are estimates.",
         "Yerel konuşma kayıtlarında token bulunamadı.": "No tokens found in the local conversation logs.",
         "Limit: Antigravity'nin yerel dil sunucusundan (IDE açıkken).": "Limit: from Antigravity's local language server (while the IDE is open).",
+        "Antigravity kapalı; son okunan değer (%@).": "Antigravity is closed; last read value (%@).",
         "Antigravity IDE çalışmıyor; açınca okunur": "Antigravity IDE is not running; it is read once you open it", "Yerel sunucudan kota okunamadı": "Could not read the quota from the local server",
         "Gemini CLI oturumu bulunamadı (~/.gemini/oauth_creds.json)": "Gemini CLI session not found (~/.gemini/oauth_creds.json)",
         "Oturum süresi dolmuş ve yenileme anahtarı yok": "Session expired and there is no refresh token",

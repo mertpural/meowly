@@ -89,10 +89,44 @@ enum AntigravityProvider {
             u.extra = rows
             u.limitConfidence = .exact
             u.notes.append(L.t("Limit: Antigravity'nin yerel dil sunucusundan (IDE açıkken)."))
+            if !rows.isEmpty { saveLast(rows, at: now) }
         case .failure(let e):
-            u.notes.append(L.f("Limit alınamadı: %@", e.message))
+            if let (rows, at) = loadLast(now: now) {
+                // IDE kapalı: son okunan değer gösterilir; ağa istek gitmez.
+                u.extra = rows
+                u.limitConfidence = .estimate
+                let f = DateFormatter()
+                f.dateFormat = Calendar.current.isDateInToday(at) ? "HH:mm" : "d MMM HH:mm"
+                u.notes.append(L.f("Antigravity kapalı; son okunan değer (%@).", f.string(from: at)))
+            } else {
+                u.notes.append(L.f("Limit alınamadı: %@", e.message))
+            }
         }
         return u
+    }
+
+    private static let lastKey = "antigravityLastQuota"
+
+    private static func saveLast(_ rows: [LimitRow], at: Date) {
+        let list: [[String: Any]] = rows.map { r in
+            var d: [String: Any] = ["title": r.title, "left": r.left]
+            if let reset = r.reset { d["reset"] = reset.timeIntervalSince1970 }
+            return d
+        }
+        UserDefaults.standard.set(["at": at.timeIntervalSince1970, "rows": list], forKey: lastKey)
+    }
+
+    /// Son canlı okuma. Yenilenme zamanı geçmiş satır dolu (%100) sayılır.
+    private static func loadLast(now: Date) -> ([LimitRow], Date)? {
+        guard let d = UserDefaults.standard.dictionary(forKey: lastKey),
+              let at = d["at"] as? Double, let list = d["rows"] as? [[String: Any]], !list.isEmpty else { return nil }
+        let rows: [LimitRow] = list.compactMap { r in
+            guard let title = r["title"] as? String, let left = r["left"] as? Double else { return nil }
+            let reset = (r["reset"] as? Double).map { Date(timeIntervalSince1970: $0) }
+            if let reset, reset <= now { return LimitRow(title: title, left: 1, reset: nil) }
+            return LimitRow(title: title, left: left, reset: reset)
+        }
+        return rows.isEmpty ? nil : (rows, Date(timeIntervalSince1970: at))
     }
 
     private static func ingest() {

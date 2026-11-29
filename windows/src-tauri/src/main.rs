@@ -50,11 +50,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         ipc::WM_IPC_REFRESH => { claude::force_probe(); data::refresh_now_fast() }
         ipc::WM_IPC_TOGGLE_BOX => { cat::toggle_box(); strip::refresh(); }
         ipc::WM_IPC_QUIT => unsafe { PostQuitMessage(0) },
-        ipc::WM_IPC_SETTINGS => { settings::reload(); strip::refresh(); data::refresh_now_fast(); activity::send(activity::Msg::Settings); }
+        ipc::WM_IPC_SETTINGS => { settings::reload(); strip::ensure(); strip::refresh(); data::refresh_now_fast(); activity::send(activity::Msg::Settings); }
         ipc::WM_IPC_POPOVER => strip::set_popover_open(wp.0 == 1),
         ipc::WM_IPC_HELLO => ipc::write_ui_state(),
         ipc::WM_IPC_NOTIFY_TEST => { std::thread::spawn(notify::demo); }
         tray::WM_TRAY => tray::on_message(lp),
+        WM_DISPLAYCHANGE => strip::ensure(), // monitör takıldı/çıktı: şerit taşınır (görev çubuğu geç belirirse 5 sn'lik denetim tamamlar)
         m if m == tc => { tray::add(); strip::ensure(); }
         WM_TIMER if wp.0 == STRIP_WATCHDOG => strip::ensure(),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -195,6 +196,8 @@ fn main() {
         for s in store::sessions(day, 1e11) {
             println!("  oturum {} {:.0} dk {} token", s.project, s.duration() / 60.0, cat::format_tokens(s.tokens));
         }
+        antigravity::dump();
+        for m in strip::monitors() { println!("monitor: {} primary={} id={}", m.label, m.primary, m.id); }
         println!("claude komutu: {:?}", claude::cli_path().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())));
         return;
     }

@@ -145,8 +145,7 @@ pub fn statusline_main() {
     let mut buf = Vec::new();
     if std::io::stdin().read_to_end(&mut buf).is_ok() && !buf.is_empty() {
         let f = status_file();
-        let tmp = f.with_extension("json.tmp");
-        if std::fs::write(&tmp, &buf).is_ok() { let _ = std::fs::rename(&tmp, &f); }
+        let _ = crate::settings::write_bytes_atomic(&f, &buf);
     }
 }
 
@@ -210,9 +209,7 @@ pub fn install_status_line() -> Result<(), String> {
     }
     obj.insert("statusLine".into(), serde_json::json!({ "type": "command", "command": our_command(), "padding": 0 }));
     let t = serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(|e| e.to_string())?;
-    let tmp = f.with_extension("json.meowly-tmp");
-    std::fs::write(&tmp, t).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &f).map_err(|e| e.to_string())
+    crate::settings::write_file_atomic(&f, &t).map_err(|e| e.to_string())
 }
 
 /// Kaldırırken: yalnızca bu exe'yi çağıran tanım silinir (başka bir Meowly kopyasınınkine dokunulmaz).
@@ -230,8 +227,7 @@ pub fn uninstall_status_line() {
     if !ours { return; }
     if let Some(o) = v.as_object_mut() { o.remove("statusLine"); }
     if let Ok(t) = serde_json::to_string_pretty(&v) {
-        let tmp = f.with_extension("json.meowly-tmp");
-        if std::fs::write(&tmp, t).is_ok() { let _ = std::fs::rename(&tmp, &f); }
+        let _ = crate::settings::write_file_atomic(&f, &t);
     }
 }
 

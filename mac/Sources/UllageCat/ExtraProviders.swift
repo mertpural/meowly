@@ -29,13 +29,15 @@ enum ExtraProviders {
         }
     }
 
-    /// Verisi bulunan ek araçlar (klasörü var ya da daha önce olay kaydedilmiş). 60 saniye önbelleğe alınır.
+    /// Verisi bulunan ek araçlar (klasörü boş değil ya da daha önce olay kaydedilmiş). 60 saniye önbelleğe alınır.
     static func present(force: Bool = false) -> [Provider] {
         lock.lock(); defer { lock.unlock() }
         if !force, let c = cache, Date().timeIntervalSince(c.at) < 60 { return c.list }
         let fm = FileManager.default
         let list = all.filter { p in
-            roots(p).contains { fm.fileExists(atPath: $0.path) } || HistoryStore.shared.latestEvent(provider: p.rawValue) > .distantPast
+            // Klasör tek başına yetmez: eklenti kurulu ama hiç kullanılmamışsa (boş klasör) satır gösterilmez.
+            roots(p).contains { !((try? fm.contentsOfDirectory(atPath: $0.path)) ?? []).filter { !$0.hasPrefix(".") }.isEmpty }
+                || HistoryStore.shared.latestEvent(provider: p.rawValue) > .distantPast
         }
         cache = (Date(), list)
         return list

@@ -22,22 +22,34 @@ pub fn read(quota: bool) -> ProviderUsage {
         u.notes.push(l10n::t("Yerel konuşma kayıtlarında token bulunamadı."));
     }
     if !quota { return u; }
-    match quota_rows() {
+    match live_rows() {
         Ok(rows) => {
-            let five = min_row(&rows, "5 saatlik");
-            let week = min_row(&rows, "Haftalık");
-            u.limits = Some(Limits {
-                five_left: five.map(|x| x.0), five_reset: five.and_then(|x| x.1),
-                week_left: week.map(|x| x.0), week_reset: week.and_then(|x| x.1),
-                fetched_at: now, source: Source::Api,
-            });
-            u.extra = rows;
-            u.confidence = Confidence::Exact;
-            u.notes.push(l10n::t("Limit: Antigravity'nin yerel dil sunucusundan (IDE açıkken)."));
+            save_last(&rows, now);
+            fill_limits(&mut u, rows, now, now, Confidence::Exact);
+            u.notes.push(l10n::t("Limit: Antigravity'nin yerel sunucusundan (açıkken)."));
         }
-        Err(e) => u.notes.push(l10n::f("Limit alınamadı: %@", &[e])),
+        Err(e) => match load_last() {
+            // IDE kapalı: son okunan değer, "tahmini" güvenle.
+            Some((rows, at)) => {
+                fill_limits(&mut u, adjust_last(rows, now), at, now, Confidence::Estimate);
+                u.notes.push(l10n::f("Antigravity kapalı; son okunan değer (%@).", &[stamp(at, now, l10n::english())]));
+            }
+            None => u.notes.push(l10n::f("Limit alınamadı: %@", &[e])),
+        },
     }
     u
+}
+
+fn fill_limits(u: &mut ProviderUsage, rows: Vec<Row>, fetched_at: f64, _now: f64, conf: Confidence) {
+    let five = min_row(&rows, "5 saatlik");
+    let week = min_row(&rows, "Haftalık");
+    u.limits = Some(Limits {
+        five_left: five.map(|x| x.0), five_reset: five.and_then(|x| x.1),
+        week_left: week.map(|x| x.0), week_reset: week.and_then(|x| x.1),
+        fetched_at, source: Source::Api,
+    });
+    u.extra = rows;
+    u.confidence = conf;
 }
 
 // MARK: Protobuf (şemasız, yalnızca varint ve uzunluk-önekli alanlar)
@@ -328,8 +340,70 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
-fn quota_rows() -> Result<Vec<Row>, String> {
+/// Geliştirme (--dump): hangi yolun yanıt verdiğini ve okunan değerleri yazar (anahtar/belirteç yazdırılmaz).
+pub fn dump() {
+    let hubs = std::fs::read_dir(PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".gemini").join("antigravity").join("daemon"))
+        .map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("hub_")).count()).unwrap_or(0);
+    println!("antigravity: hub dosyasi {hubs}, language_server sureci {}", find_servers().len());
+    println!("  hub yolu: {}", match hub_rows() { Some(r) => format!("{} satir", r.len()), None => "yanit yok".into() });
+    if let Some(r) = hub_rows() { for x in &r { println!("    {} kalan {:.2} sifirlanma {:?}", x.title, x.left, x.reset); } }
+    match legacy_rows() { Ok(r) => { println!("  eski yol: {} satir", r.len()); for x in &r { println!("    {} kalan {:.2} sifirlanma {:?}", x.title, x.left, x.reset); } } Err(e) => println!("  eski yol: {e}") }
+    let u = read(true);
+    println!("  bugun token: {}  olay sayisi: {}", u.today_tokens, store::latest_event("antigravity"));
+    for (tag, d) in conv_dirs() { println!("  klasor {tag}: {} db", std::fs::read_dir(&d).map(|r| r.flatten().filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("db")).count()).unwrap_or(0)); }
+    for n in &u.notes { println!("  not: {n}"); }
+}
+
+/// Canlı okuma (IDE açıkken): hub, olmazsa eski dil sunucusu yolu.
+fn live_rows() -> Result<Vec<Row>, String> {
     if let Some(rows) = hub_rows() { return Ok(rows); }
+    legacy_rows()
+}
+
+// MARK: Son okunan limit (IDE kapalıyken gösterilir; ağ yok, belirteç yok)
+
+fn last_path() -> PathBuf { crate::settings::data_dir().join("antigravity_last.json") }
+
+/// Başarılı canlı okumayı satırlarıyla ve okuma zamanıyla kalıcı kaydeder (başlık, kalan 0..1, sıfırlanma unix sn).
+fn save_last(rows: &[Row], at: f64) {
+    let arr: Vec<Value> = rows.iter().map(|r| serde_json::json!({ "title": r.title, "left": r.left, "reset": r.reset })).collect();
+    let v = serde_json::json!({ "read_at": at, "rows": arr });
+    if let Ok(t) = serde_json::to_string(&v) { let _ = crate::settings::write_file_atomic(&last_path(), &t); }
+}
+
+fn load_last() -> Option<(Vec<Row>, f64)> {
+    parse_last(&std::fs::read_to_string(last_path()).ok()?)
+}
+
+fn parse_last(text: &str) -> Option<(Vec<Row>, f64)> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let at = v["read_at"].as_f64()?;
+    let rows: Vec<Row> = v["rows"].as_array()?.iter().filter_map(|r| Some(Row {
+        title: r["title"].as_str()?.to_string(),
+        left: r["left"].as_f64()?.clamp(0.0, 1.0),
+        reset: r["reset"].as_f64(),
+    })).collect();
+    if rows.is_empty() { None } else { Some((rows, at)) }
+}
+
+/// Kayıtlı satırları şimdiye göre düzeltir: sıfırlanma zamanı geçmişse %100 sayılır ve sıfırlanma boş bırakılır.
+fn adjust_last(rows: Vec<Row>, now: f64) -> Vec<Row> {
+    rows.into_iter().map(|r| match r.reset { Some(t) if t <= now => Row { title: r.title, left: 1.0, reset: None }, _ => r }).collect()
+}
+
+/// "HH:mm"; okuma bugün değilse "d MMM HH:mm".
+fn stamp(at: f64, now: f64, en: bool) -> String {
+    const TR: [&str; 12] = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
+    const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (y, m, d, h, mi, _) = crate::look::local(at);
+    let (ny, nm, nd, ..) = crate::look::local(now);
+    let hm = format!("{h:02}:{mi:02}");
+    if (y, m, d) == (ny, nm, nd) { return hm; }
+    let i = (m as usize).clamp(1, 12) - 1;
+    format!("{d} {} {hm}", if en { EN[i] } else { TR[i] })
+}
+
+fn legacy_rows() -> Result<Vec<Row>, String> {
     let servers = find_servers();
     if servers.is_empty() { return Err(l10n::t("Antigravity çalışmıyor; açınca okunur")); }
     let meta = r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#;
@@ -394,6 +468,23 @@ mod tests {
         assert_eq!(r[0].title, "Claude + GPT · 5 saatlik");
         assert_eq!(r[1].title, "Claude + GPT · Haftalık");
         assert!(r[0].reset.is_some());
+    }
+    #[test]
+    fn last_read_roundtrip_and_reset_adjust() {
+        let rows = vec![
+            Row { title: "Claude + GPT · 5 saatlik".into(), left: 0.4, reset: Some(1000.0) },
+            Row { title: "Gemini · Haftalık".into(), left: 0.8, reset: Some(9000.0) },
+        ];
+        let arr: Vec<Value> = rows.iter().map(|r| serde_json::json!({ "title": r.title, "left": r.left, "reset": r.reset })).collect();
+        let text = serde_json::json!({ "read_at": 500.0, "rows": arr }).to_string();
+        let (back, at) = parse_last(&text).unwrap();
+        assert_eq!(at, 500.0);
+        assert_eq!(back.len(), 2);
+        let adj = adjust_last(back, 2000.0); // ilk satırın sıfırlanması geçti, ikincisi geçmedi
+        assert_eq!((adj[0].left, adj[0].reset), (1.0, None));
+        assert_eq!((adj[1].left, adj[1].reset), (0.8, Some(9000.0)));
+        assert!(parse_last("{}").is_none() && parse_last("bozuk").is_none());
+        assert!(parse_last(r#"{"read_at":1,"rows":[]}"#).is_none());
     }
     fn varint(mut v: u64) -> Vec<u8> { let mut o = vec![]; loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { o.push(b); break } o.push(b | 0x80); } o }
     fn field_bytes(n: u8, b: &[u8]) -> Vec<u8> { let mut o = vec![(n << 3) | 2]; o.extend(varint(b.len() as u64)); o.extend_from_slice(b); o }

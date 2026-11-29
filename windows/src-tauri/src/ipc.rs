@@ -63,9 +63,8 @@ pub fn write_ui_state() {
     // Ayarlardaki şerit önizlemesi (değişmediyse yazılmaz).
     let png = crate::strip::preview_png();
     let pf = settings::data_dir().join("strip.png");
-    if std::fs::read(&pf).map(|o| o != png).unwrap_or(true) { let _ = std::fs::write(&pf, &png); }
-    let tmp = f.with_extension("json.tmp");
-    if std::fs::write(&tmp, t).is_ok() { let _ = std::fs::rename(&tmp, &f); }
+    if std::fs::read(&pf).map(|o| o != png).unwrap_or(true) { let _ = settings::write_bytes_atomic(&pf, &png); }
+    let _ = settings::write_file_atomic(&f, &t);
 }
 
 /// Ana taraf: arayüz sürecini başlatır ya da açık olana komut iletir (tek örnek eklentisi argümanları aktarır).

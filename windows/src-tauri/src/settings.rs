@@ -45,6 +45,8 @@ pub struct Settings {
     #[serde(default = "thirty")] pub sync_interval: u64,
     /// Görünüm: Açık (false) / Koyu (true). Pencere, açılır pencere ve şerit birlikte değişir.
     #[serde(default)] pub dark: bool,
+    /// Şeridin durduğu ekran (monitörün kalıcı kimliği); boş = ana ekran. Monitör yoksa ana ekranda durur.
+    #[serde(default)] pub strip_monitor: String,
     /// Şeritte "5s" / "H" etiketleri.
     #[serde(default = "yes")] pub show_tags: bool,
     #[serde(default = "yes")] pub show_five: bool,
@@ -119,32 +121,214 @@ pub fn data_dir() -> PathBuf {
     d
 }
 
+// MARK: Dosya erişimi — atomik yazma, yedek, bozuk dosya kurtarma
+//
+// Eski sorun: ana süreç ve arayüz süreci aynı `settings.json.tmp` adına yazıp yeniden adlandırıyordu; biri dosyayı keserken
+// (truncate) öbürünün rename'i boş dosyayı yerine koyabiliyordu (settings.json 0 bayt). Yazılan veri diske zorlanmadığı için
+// süreç öldürülürse/elektrik giderse de sıfır uzunlukta kalabiliyordu. Her süreç ayrıca eski belleğiyle öbürünün değişikliğini ezebiliyordu.
+
+fn main_path(dir: &std::path::Path) -> PathBuf { dir.join("settings.json") }
+fn bak_path(dir: &std::path::Path) -> PathBuf { dir.join("settings.json.bak") }
+
+/// Boş ya da bozuksa yok.
+fn parse(t: &str) -> Option<Settings> {
+    if t.trim().is_empty() { return None; }
+    serde_json::from_str(t).ok()
+}
+
+fn read_valid(p: &std::path::Path) -> Option<Settings> { std::fs::read_to_string(p).ok().and_then(|t| parse(&t)) }
+
+/// Süreçler arası kilit (adlandırılmış mutex): okuma-değiştirme-yazma tek seferde tek süreçte olur. Kilit 3 sn içinde alınamazsa
+/// (takılmış bir süreç) kilitsiz devam edilir; yazma yine atomik olduğundan dosya bozulmaz.
+struct FileLock(Option<windows::Win32::Foundation::HANDLE>);
+impl FileLock {
+    fn acquire() -> FileLock {
+        use windows::core::w;
+        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        unsafe {
+            let Ok(h) = CreateMutexW(None, false, w!("Local\\MeowlySettingsLock")) else { return FileLock(None) };
+            let r = WaitForSingleObject(h, 3000);
+            if r.0 == 0 || r.0 == 0x80 { FileLock(Some(h)) } else { let _ = windows::Win32::Foundation::CloseHandle(h); FileLock(None) }
+        }
+    }
+}
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 {
+            unsafe { let _ = windows::Win32::System::Threading::ReleaseMutex(h); let _ = windows::Win32::Foundation::CloseHandle(h); }
+        }
+    }
+}
+
+/// Diskten yükler: ana dosya geçerliyse o; boş/bozuksa bozuk dosya `settings.json.broken-<zaman>` adıyla saklanır ve
+/// `.bak`'tan açılır; o da yoksa None (çağıran varsayılanla çalışır; yedeğin ve bozuk kopyanın üzerine yazılmaz).
+fn load_dir(dir: &std::path::Path) -> Option<Settings> {
+    let main = main_path(dir);
+    if let Some(s) = read_valid(&main) { return Some(s); }
+    if let Ok(m) = std::fs::metadata(&main) {
+        if m.len() > 0 {
+            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let _ = std::fs::rename(&main, dir.join(format!("settings.json.broken-{ts}")));
+        }
+    }
+    read_valid(&bak_path(dir))
+}
+
+/// Atomik yazma: benzersiz geçici dosyaya yaz, diske zorla, önceki geçerli dosyayı `.bak` yap, sonra
+/// MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH) ile yerine koy. Hata olursa ana dosya olduğu gibi kalır.
+fn write_atomic(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    if text.trim().len() < 2 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "boş ayar")); }
+    let main = main_path(dir);
+    let tmp = dir.join(format!("settings.json.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    // Önceki geçerli dosya yedeklenir (bozuk/boş dosya yedeği ezmez).
+    if read_valid(&main).is_some() { let _ = std::fs::copy(&main, bak_path(dir)); }
+    if let Err(e) = commit(&tmp, &main) { let _ = std::fs::remove_file(&tmp); return Err(e); }
+    Ok(())
+}
+
+/// Başka küçük JSON dosyaları için aynı atomik yazma (benzersiz geçici dosya, diske zorla, MoveFileEx).
+pub fn write_file_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> { write_bytes_atomic(path, text.as_bytes()) }
+
+pub fn write_bytes_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
+    if let Err(e) = commit(&tmp, path) { let _ = std::fs::remove_file(&tmp); return Err(e); }
+    Ok(())
+}
+
+fn commit(tmp: &std::path::Path, main: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+    let w = |p: &std::path::Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (a, b) = (w(tmp), w(main));
+    unsafe { MoveFileExW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }
+        .map_err(|e| std::io::Error::from_raw_os_error((e.code().0 & 0xffff) as i32))
+}
+
 fn store() -> &'static Mutex<Settings> {
     static S: OnceLock<Mutex<Settings>> = OnceLock::new();
     S.get_or_init(|| {
-        let s = std::fs::read_to_string(data_dir().join("settings.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        Mutex::new(s)
+        let _l = FileLock::acquire();
+        Mutex::new(load_dir(&data_dir()).unwrap_or_default())
     })
 }
 
 pub fn get() -> Settings { store().lock().unwrap().clone() }
 
-/// Diğer süreç ayar dosyasını değiştirdi: yeniden oku.
+/// Diğer süreç ayar dosyasını değiştirdi: yeniden oku. Boş/bozuk dosyada bellekteki değer korunur.
 pub fn reload() {
-    if let Some(s) = std::fs::read_to_string(data_dir().join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()) {
-        *store().lock().unwrap() = s;
-    }
+    let _l = FileLock::acquire();
+    if let Some(s) = read_valid(&main_path(&data_dir())) { *store().lock().unwrap() = s; }
 }
 
 pub fn update(f: impl FnOnce(&mut Settings)) {
+    let _l = FileLock::acquire();
+    let dir = data_dir();
     let mut g = store().lock().unwrap();
+    // Öbür sürecin değişikliklerini ezmemek için önce diskteki geçerli sürüm alınır.
+    if let Some(disk) = read_valid(&main_path(&dir)) { *g = disk; }
     f(&mut g);
-    if let Ok(t) = serde_json::to_string_pretty(&*g) {
-        let p = data_dir().join("settings.json");
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, t).is_ok() { let _ = std::fs::rename(&tmp, &p); }
+    if let Ok(t) = serde_json::to_string_pretty(&*g) { let _ = write_atomic(&dir, &t); }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    fn tmpdir(n: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("meowly-set-{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d
+    }
+    fn sample(name: &str) -> String { serde_json::to_string_pretty(&{ let mut s = Settings::default(); s.cat_name = Some(name.into()); s }).unwrap() }
+
+    #[test]
+    fn empty_file_falls_back_to_bak_and_not_overwritten() {
+        let d = tmpdir("empty");
+        write_atomic(&d, &sample("A")).unwrap();
+        write_atomic(&d, &sample("B")).unwrap(); // .bak = A
+        std::fs::write(main_path(&d), "").unwrap();
+        let s = load_dir(&d).expect("bak'tan açılmalı");
+        assert_eq!(s.cat_name.as_deref(), Some("A"));
+        // yedek hâlâ yerinde; boş ana dosya yedeği ezmemeli
+        write_atomic(&d, &sample("C")).unwrap();
+        assert_eq!(read_valid(&bak_path(&d)).unwrap().cat_name.as_deref(), Some("A"));
+        assert_eq!(read_valid(&main_path(&d)).unwrap().cat_name.as_deref(), Some("C"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn corrupt_json_is_kept_as_broken_and_bak_used() {
+        let d = tmpdir("corrupt");
+        write_atomic(&d, &sample("A")).unwrap();
+        write_atomic(&d, &sample("B")).unwrap();
+        std::fs::write(main_path(&d), "{ \"cat_name\": \"X").unwrap();
+        let s = load_dir(&d).expect("bak'tan açılmalı");
+        assert_eq!(s.cat_name.as_deref(), Some("A"));
+        let broken = std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("settings.json.broken-"));
+        assert!(broken, "bozuk dosya saklanmalı");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn no_file_no_bak_gives_none_and_keeps_broken() {
+        let d = tmpdir("none");
+        assert!(load_dir(&d).is_none());
+        std::fs::write(main_path(&d), "garbage").unwrap();
+        assert!(load_dir(&d).is_none());
+        assert!(std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("settings.json.broken-")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn failed_commit_leaves_main_intact() {
+        let d = tmpdir("fail");
+        write_atomic(&d, &sample("A")).unwrap();
+        // Yazma ortasında çökme: geçici dosya yazıldı ama yerine konmadı.
+        std::fs::write(d.join("settings.json.99.0.tmp"), "{ yarım").unwrap();
+        assert_eq!(load_dir(&d).unwrap().cat_name.as_deref(), Some("A"));
+        // commit başarısız (hedef bir klasör): hata döner, geçici dosya temizlenir, ana dosya değişmez
+        let d2 = tmpdir("fail2");
+        std::fs::create_dir(main_path(&d2)).unwrap();
+        assert!(write_atomic(&d2, &sample("Z")).is_err());
+        assert!(!std::fs::read_dir(&d2).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp")));
+        let _ = std::fs::remove_dir_all(&d); let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    #[test]
+    fn empty_text_is_refused() {
+        let d = tmpdir("emptytext");
+        write_atomic(&d, &sample("A")).unwrap();
+        assert!(write_atomic(&d, "").is_err());
+        assert_eq!(load_dir(&d).unwrap().cat_name.as_deref(), Some("A"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// İki süreç gibi eşzamanlı yazanlar (iş parçacıkları): dosya her an geçerli bir JSON olmalı.
+    #[test]
+    fn concurrent_writers_never_leave_empty_file() {
+        let d = tmpdir("conc");
+        write_atomic(&d, &sample("0")).unwrap();
+        let hs: Vec<_> = (0..4).map(|i| { let d = d.clone(); std::thread::spawn(move || for k in 0..60 { let _ = write_atomic(&d, &sample(&format!("{i}-{k}"))); }) }).collect();
+        let d2 = d.clone();
+        let reader = std::thread::spawn(move || { for _ in 0..400 { if let Ok(t) = std::fs::read_to_string(main_path(&d2)) { assert!(parse(&t).is_some(), "yarım/boş dosya görüldü: {t:?}"); } } });
+        for h in hs { h.join().unwrap(); }
+        reader.join().unwrap();
+        assert!(read_valid(&main_path(&d)).is_some());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

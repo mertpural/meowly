@@ -32,12 +32,17 @@ fn roots(p: &str) -> Vec<PathBuf> {
     }
 }
 
-/// Verisi bulunan ek araçlar (klasörü var ya da daha önce olay kaydedilmiş). 60 sn önbellekte.
+/// Klasör var ve içinde (gizli `.` dosyaları dışında) en az bir şey var mı? Boş klasör (kurulup hiç kullanılmamış eklenti) araç sayılmaz.
+fn non_empty(dir: &Path) -> bool {
+    std::fs::read_dir(dir).map(|rd| rd.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.'))).unwrap_or(false)
+}
+
+/// Verisi bulunan ek araçlar (klasörü var ve boş değil ya da daha önce olay kaydedilmiş). 60 sn önbellekte.
 pub fn present() -> Vec<&'static str> {
     static C: Mutex<Option<(f64, Vec<&'static str>)>> = Mutex::new(None);
     let now = sense::now_secs();
     if let Some((at, l)) = C.lock().unwrap().as_ref() { if now - at < 60.0 { return l.clone(); } }
-    let l: Vec<&'static str> = ALL.into_iter().filter(|p| roots(p).iter().any(|r| r.exists()) || store::latest_event(p) > 0.0).collect();
+    let l: Vec<&'static str> = ALL.into_iter().filter(|p| roots(p).iter().any(|r| non_empty(r)) || store::latest_event(p) > 0.0).collect();
     *C.lock().unwrap() = Some((now, l.clone()));
     l
 }
@@ -167,6 +172,18 @@ pub fn parse_cline(data: &[u8], task: &str, roo: bool) -> Vec<store::Event> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn empty_dir_is_not_a_tool() {
+        let d = std::env::temp_dir().join("meowly-extras-test");
+        let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
+        assert!(!super::non_empty(&d));
+        std::fs::write(d.join(".hidden"), b"x").unwrap();
+        assert!(!super::non_empty(&d));
+        std::fs::create_dir(d.join("task1")).unwrap();
+        assert!(super::non_empty(&d));
+        assert!(!super::non_empty(&d.join("yok")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
     use super::*;
     #[test]
     fn formats() {

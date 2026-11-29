@@ -30,12 +30,124 @@ const BOX_W: f64 = 30.0;
 
 fn taskbar() -> HWND { unsafe { FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default() } }
 
+/// Bağlı bir monitör: kalıcı kimlik (cihaz arayüz yolu; yoksa cihaz adı), okunur ad, ana ekran mı.
+#[derive(Clone)]
+pub struct Mon { pub handle: isize, pub id: String, pub label: String, pub primary: bool }
+
+pub fn monitors() -> Vec<Mon> {
+    use windows::Win32::Graphics::Gdi::*;
+    extern "system" fn cb(h: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
+        let out = unsafe { &mut *(lp.0 as *mut Vec<Mon>) };
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !unsafe { GetMonitorInfoW(h, &mut mi as *mut _ as *mut MONITORINFO) }.as_bool() { return true.into(); }
+        let dev = String::from_utf16_lossy(&mi.szDevice[..mi.szDevice.iter().position(|&c| c == 0).unwrap_or(0)]);
+        // Kalıcı kimlik: bu cihazın bağlı monitörünün arayüz yolu (EDID'den türeyen ürün kodu + örnek); indeks ya da DISPLAYn değil.
+        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        let id = if unsafe { EnumDisplayDevicesW(windows::core::PCWSTR(mi.szDevice.as_ptr()), 0, &mut dd, 1) }.as_bool() {
+            String::from_utf16_lossy(&dd.DeviceID[..dd.DeviceID.iter().position(|&c| c == 0).unwrap_or(0)])
+        } else { String::new() };
+        let r = mi.monitorInfo.rcMonitor;
+        let n: String = dev.chars().filter(|c| c.is_ascii_digit()).collect();
+        let primary = mi.monitorInfo.dwFlags & 1 != 0;
+        let en = l10n::english();
+        let label = format!("{} {} · {}×{}{}", if en { "Display" } else { "Ekran" }, if n.is_empty() { "?".into() } else { n }, r.right - r.left, r.bottom - r.top,
+            if primary { if en { " (main)" } else { " (ana)" } } else { "" });
+        out.push(Mon { handle: h.0 as isize, id: if id.is_empty() { dev } else { id }, label, primary });
+        true.into()
+    }
+    let mut v: Vec<Mon> = Vec::new();
+    unsafe { let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut v as *mut _ as isize)); }
+    v.sort_by_key(|m| !m.primary);
+    v
+}
+
+/// Bütün görev çubukları: önce ana, sonra ikincil (Shell_SecondaryTrayWnd).
+fn all_taskbars() -> Vec<HWND> {
+    let mut v = Vec::new();
+    let p = taskbar();
+    if !p.is_invalid() { v.push(p); }
+    let mut prev: Option<HWND> = None;
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, prev, w!("Shell_SecondaryTrayWnd"), None) { v.push(h); prev = Some(h); }
+    }
+    v
+}
+
+fn monitor_of(h: HWND) -> isize {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize }
+}
+
+/// Şeridin durması gereken görev çubuğu: seçilen monitörünki; seçim boşsa, monitör takılı değilse ya da o monitörün
+/// görev çubuğu yoksa ana görev çubuğu. Monitör geri takılınca (ve görev çubuğu belirince) kendiliğinden oraya döner.
+fn target_taskbar() -> HWND {
+    let primary = taskbar();
+    let want = settings::get().strip_monitor;
+    if want.is_empty() { return primary; }
+    let Some(m) = monitors().into_iter().find(|m| m.id == want) else { return primary };
+    all_taskbars().into_iter().find(|&t| monitor_of(t) == m.handle).unwrap_or(primary)
+}
+
 fn tray_notify(tb: HWND) -> Option<RECT> {
     unsafe {
         let n = FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), None).ok()?;
         let mut r = RECT::default();
         GetWindowRect(n, &mut r).ok()?;
         (r.right > r.left).then_some(r)
+    }
+}
+
+fn is_secondary(tb: HWND) -> bool {
+    let mut b = [0u16; 32];
+    let n = unsafe { GetClassNameW(tb, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize]) == "Shell_SecondaryTrayWnd"
+}
+
+/// İkincil görev çubuğundaki boş bölgeler (ekran koordinatı, [sol, sağ)): saatin soluyla simge öbeğinin sağı arası ve
+/// simge öbeğinin solu (Başlat'ın solu). Ölçüm 4 sn önbelleklenir; UI Automation bulunamazsa saat için güvenli pay bırakılır.
+fn secondary_zones(tb: HWND, tr: &RECT, s: f64) -> (Vec<(i32, i32)>, bool) {
+    thread_local! { static CACHE: RefCell<Option<(isize, std::time::Instant, (i32, i32, i32))>> = const { RefCell::new(None) }; }
+    let hit = CACHE.with(|c| c.borrow().as_ref().filter(|(h, t, _)| *h == tb.0 as isize && t.elapsed().as_secs() < 4).map(|x| x.2));
+    let (cl, cr, tl) = match hit {
+        Some(v) => v,
+        None => {
+            let m = measure_taskbar(tb).unwrap_or((i32::MAX, i32::MIN, i32::MAX));
+            CACHE.with(|c| *c.borrow_mut() = Some((tb.0 as isize, std::time::Instant::now(), m)));
+            m
+        }
+    };
+    // Saat bulunamadıysa sağdan güvenli bir pay (saat + bildirim düğmesi ≈ 110 pt).
+    let tray_left = if tl == i32::MAX { tr.right - (110.0 * s).round() as i32 } else { tl };
+    let mut z = Vec::new();
+    if cl == i32::MAX { z.push((tr.left, tray_left)); } else { z.push((cr, tray_left)); z.push((tr.left, cl)); }
+    (z, tl != i32::MAX)
+}
+
+/// UI Automation: (simge öbeğinin sol kenarı, sağ kenarı, saat/bildirim alanının sol kenarı); bulunamayan değer MAX/MIN.
+fn measure_taskbar(tb: HWND) -> Option<(i32, i32, i32)> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Accessibility::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let el = uia.ElementFromHandle(tb).ok()?;
+        let cond = uia.CreateTrueCondition().ok()?;
+        let arr = el.FindAll(TreeScope_Descendants, &cond).ok()?;
+        let n = arr.Length().ok()?;
+        let (mut cl, mut cr, mut tl) = (i32::MAX, i32::MIN, i32::MAX);
+        for i in 0..n {
+            let Ok(e) = arr.GetElement(i) else { continue };
+            let Ok(r) = e.CurrentBoundingRectangle() else { continue };
+            if r.right <= r.left { continue }
+            let id = e.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default();
+            if id == "SystemTrayIcon" || id == "ClockButton" || id.starts_with("Notification") {
+                tl = tl.min(r.left);
+            } else if e.CurrentControlType().map(|c| c == UIA_ButtonControlTypeId).unwrap_or(false) {
+                cl = cl.min(r.left); cr = cr.max(r.right);
+            }
+        }
+        Some((cl, cr, tl))
     }
 }
 
@@ -268,18 +380,39 @@ impl Strip {
     /// Görev çubuğundaki yerini bulur ve çizer.
     fn refresh(&mut self) {
         let s = win::dpi_scale(self.hwnd);
-        let (img, box_w) = render(s);
-        self.box_w = box_w;
-        self.w = img.w as i32;
-        self.h = img.h as i32;
-        let tb = taskbar();
+        // Gömülüyse bulunduğu görev çubuğu (ana ya da ikincil); değilse hedef görev çubuğu.
+        let tb = if self.embedded { unsafe { GetParent(self.hwnd) }.unwrap_or_else(|_| taskbar()) } else { target_taskbar() };
         let mut tr = RECT::default();
         unsafe { let _ = GetWindowRect(tb, &mut tr); }
         let notify = tray_notify(tb);
         let gap = (6.0 * s).round() as i32;
+        let (mut img, mut box_w) = render(s);
+        let mut sec_x: Option<i32> = None;
+        if notify.is_none() && is_secondary(tb) {
+            // İkincil görev çubuğunda saat/bildirim alanı ayrı pencere değil (XAML): UI Automation ile saatin ve simge
+            // öbeğinin yerleri ölçülür. Şerit saatin ve simgelerin üstüne binmeden boş bir bölgeye konur; sığmazsa küçültülür.
+            let (zones, _) = secondary_zones(tb, &tr, s);
+            let need = img.w as i32 + 2 * gap;
+            // Önce saate yakın bölge (simgelerin sağı), sonra soldaki (Başlat'ın solu); hiçbiri sığmazsa en genişi küçültülür.
+            let pick = zones.iter().copied().find(|z| z.1 - z.0 >= need).or_else(|| zones.iter().copied().max_by_key(|z| z.1 - z.0));
+            if let Some(z) = pick {
+                let avail = (z.1 - z.0 - 2 * gap).max(1);
+                if avail < img.w as i32 {
+                    let f = (avail as f64 / img.w as f64).clamp(0.6, 1.0);
+                    let r2 = render(s * f);
+                    img = r2.0; box_w = r2.1;
+                }
+                sec_x = Some(z.1 - gap - img.w as i32);
+            }
+        }
+        self.box_w = box_w;
+        self.w = img.w as i32;
+        self.h = img.h as i32;
         // Ekran koordinatı: saatin/tepsinin solu, görev çubuğunda dikey ortalı.
         let (sx, sy) = match notify {
             Some(n) => (n.left - gap - self.w, tr.top + ((tr.bottom - tr.top) - self.h) / 2),
+            None if sec_x.is_some() => (sec_x.unwrap(), tr.top + ((tr.bottom - tr.top) - self.h) / 2),
+            None if is_secondary(tb) => (tr.right - (110.0 * s).round() as i32 - self.w, tr.top + ((tr.bottom - tr.top) - self.h) / 2),
             None => (tr.right - 320 - self.w, tr.top + ((tr.bottom - tr.top) - self.h) / 2),
         };
         let (x, y) = if self.embedded { (sx - tr.left, sy - tr.top) } else { (sx, sy) };
@@ -331,7 +464,7 @@ pub fn start() {
     let _ = TASKBAR_CREATED.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     win::register_class(w!("MeowlyStrip"), Some(strip_proc));
     let hwnd = win::create_layered(w!("MeowlyStrip"), false, None);
-    let tb = taskbar();
+    let tb = target_taskbar();
     let mut embedded = false;
     if !tb.is_invalid() {
         unsafe {
@@ -363,15 +496,16 @@ static HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::ne
 /// Şerit hâlâ canlı Shell_TrayWnd'nin çocuğu mu? Explorer ölünce şerit çocuk olarak onunla birlikte yok olur ve
 /// çocuk pencere "TaskbarCreated" yayınını almaz; bu yüzden ana (üst düzey) pencere bunu çağırır.
 /// Yalnızca IsWindow/GetParent bakar; çizim ya da pencere sayımı yapmaz. Bozuksa yeniden yaratıp gömer.
+/// Hedef görev çubuğu seçilen monitörün görev çubuğudur (bkz. target_taskbar); monitör takılıp çıkınca ya da ayar değişince şerit taşınır.
 pub fn ensure() {
-    let tb = taskbar();
+    let tb = target_taskbar();
     if tb.is_invalid() { return; }
     let ok = STRIP.with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| unsafe {
-        IsWindow(Some(st.hwnd)).as_bool() && GetParent(st.hwnd).is_ok_and(|p| p == tb)
+        IsWindow(Some(st.hwnd)).as_bool() && (!st.embedded || GetParent(st.hwnd).is_ok_and(|p| p == tb))
     })));
     if ok != Some(false) { return; } // sağlam (ya da şu an kullanımda / hiç başlatılmamış)
-    // Yeni görev çubuğunun tepsi alanı hazır olmadan gömme; bir sonraki denetim yeniden dener.
-    if unsafe { FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), None) }.is_err() { return; }
+    // Ana görev çubuğunun tepsi alanı hazır olmadan gömme (Explorer yeni açıldı); bir sonraki denetim yeniden dener.
+    if !is_secondary(tb) && unsafe { FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), None) }.is_err() { return; }
     if let Some(old) = STRIP.with(|s| s.borrow_mut().take()) { unsafe { let _ = DestroyWindow(old.hwnd); } }
     start();
 }
@@ -383,7 +517,7 @@ extern "system" fn location_changed(_: windows::Win32::UI::Accessibility::HWINEV
         let n = GetClassNameW(hwnd, &mut b);
         String::from_utf16_lossy(&b[..n as usize])
     };
-    if cls == "TrayNotifyWnd" || cls == "Shell_TrayWnd" { reposition(); }
+    if cls == "TrayNotifyWnd" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" { reposition(); }
 }
 
 /// Yalnızca yeri değiştiyse taşı (yeniden çizmeden).
@@ -420,8 +554,8 @@ pub fn popover_closed() {
 /// Açılır pencerenin konumlanacağı şerit dikdörtgeni (ekran koordinatı). Arayüz sürecinden de çalışır.
 pub fn find_rect() -> Option<RECT> {
     unsafe {
-        let tb = taskbar();
-        let h = FindWindowExW(Some(tb), None, w!("MeowlyStrip"), None).or_else(|_| FindWindowW(w!("MeowlyStrip"), None)).ok()?;
+        let h = all_taskbars().into_iter().find_map(|tb| FindWindowExW(Some(tb), None, w!("MeowlyStrip"), None).ok())
+            .or_else(|| FindWindowW(w!("MeowlyStrip"), None).ok())?;
         let mut r = RECT::default();
         GetWindowRect(h, &mut r).ok()?;
         Some(r)

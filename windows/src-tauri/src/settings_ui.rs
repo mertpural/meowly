@@ -185,6 +185,7 @@ pub async fn settings_page() -> Value {
     let strip = std::fs::read(settings::data_dir().join("strip.png")).ok().map(|b| png_url(&b));
     json!({
         "s": serde_json::to_value(&s).unwrap_or_default(),
+        "monitors": crate::strip::monitors().iter().map(|m| json!({ "id": m.id, "label": m.label, "primary": m.primary })).collect::<Vec<_>>(),
         "dark": s.dark,
         "en": l10n::english(),
         "catName": l10n::cat_name(),
@@ -239,6 +240,7 @@ pub fn set_setting(app: tauri::AppHandle, key: String, value: Value) -> Value {
             "bubble_record" => s.bubble_record = b,
             "bubble_chat" => s.bubble_chat = b,
             "show_tags" => s.show_tags = b,
+            "strip_monitor" => s.strip_monitor = st.clone(),
             "show_five" => s.show_five = b,
             "show_week" => s.show_week = b,
             "style_five" => s.style_five = st.clone(),
