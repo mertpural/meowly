@@ -18,7 +18,20 @@ enum LineStream {
                 carry.append(more)
                 let base = carry.startIndex
                 var lineStart = base
-                while let nl = carry[lineStart...].firstIndex(of: 10) {
+                // Satır sonları memchr ile aranır (Collection.firstIndex Data üzerinde çok yavaş, pil harcıyor).
+                let n = carry.count
+                var newlines: [Int] = []
+                carry.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                    guard let p = raw.baseAddress else { return }
+                    var off = 0
+                    while off < n, let hit = memchr(p + off, 10, n - off) {
+                        let i = p.distance(to: UnsafeRawPointer(hit))
+                        newlines.append(i)
+                        off = i + 1
+                    }
+                }
+                for i in newlines {
+                    let nl = base + i
                     if nl > lineStart { body(Data(carry[lineStart..<nl]), pos + (lineStart - base)) }
                     lineStart = nl + 1
                 }

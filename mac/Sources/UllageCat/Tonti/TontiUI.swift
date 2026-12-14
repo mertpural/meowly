@@ -279,7 +279,8 @@ struct ComingSoon: View {
 struct LimitMini: View {
     @EnvironmentObject var state: AppState
     var body: some View {
-        let rows: [(String, Usage)] = [(Provider.claude, "CLAUDE"), (Provider.codex, "CODEX")].compactMap { p, n in
+        // Antigravity'de havuzlar (Gemini, Claude + GPT) varsa satırlar en kısıtlayıcı havuzu gösterir.
+        let rows: [(String, Usage)] = [(Provider.claude, "CLAUDE"), (Provider.codex, "CODEX"), (Provider.antigravity, "ANTIGRAVITY")].compactMap { p, n in
             guard state.enabled.contains(p), let u = state.usage[p], u.limitConfidence != .none, u.fiveRow != nil || u.weekRow != nil else { return nil }
             return (n, u)
         }

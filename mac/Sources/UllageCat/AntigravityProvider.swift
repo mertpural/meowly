@@ -159,9 +159,15 @@ enum AntigravityProvider {
             var db: OpaquePointer?
             guard sqlite3_open_v2(copy.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { sqlite3_close(db); continue }
             defer { sqlite3_close(db) }
+            // Yalnızca yeni üretim kayıtları okunur (konuşma açıkken her yenilemede hepsini taramamak için).
+            // Son iki kayıt yeniden okunur: yazımı tamamlanmamış olabilirler; olay anahtarı aynı olduğundan çift sayılmaz.
+            let idxKey = "agIdx_\(d.rel)_\(url.lastPathComponent)"
+            let lastIdx = UserDefaults.standard.object(forKey: idxKey) as? Int64 ?? -1
             var st: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "SELECT idx, data FROM gen_metadata", -1, &st, nil) == SQLITE_OK else { continue }
+            guard sqlite3_prepare_v2(db, "SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx", -1, &st, nil) == SQLITE_OK else { continue }
             defer { sqlite3_finalize(st) }
+            sqlite3_bind_int64(st, 1, lastIdx - 2)
+            var maxIdx = lastIdx
 
             var events: [HistoryStore.Event] = []
             // Yeni sürümde üretim kaydında zaman yok; aynı kimliği taşıyan adım kaydından (steps.metadata) alınır.
@@ -181,6 +187,7 @@ enum AntigravityProvider {
             }
             while sqlite3_step(st) == SQLITE_ROW {
                 let idx = sqlite3_column_int64(st, 0)
+                maxIdx = max(maxIdx, idx)
                 guard let p = sqlite3_column_blob(st, 1) else { continue }
                 let blob = Data(bytes: p, count: Int(sqlite3_column_bytes(st, 1)))
                 let top = pbFields(blob)
@@ -207,6 +214,7 @@ enum AntigravityProvider {
             }
             HistoryStore.shared.upsert(events)
             UserDefaults.standard.set(mod.timeIntervalSince1970, forKey: key)
+            if maxIdx > lastIdx { UserDefaults.standard.set(maxIdx, forKey: idxKey) }
         }
         }
     }
@@ -297,6 +305,7 @@ enum AntigravityQuota {
 
     static func fetch() async -> Result<[LimitRow], LimitError> {
         let session = URLSession(configuration: .ephemeral, delegate: LocalTLSDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         let meta = #"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#
         let hubs = hubServers()
         for h in hubs {

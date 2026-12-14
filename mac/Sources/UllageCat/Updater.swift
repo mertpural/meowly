@@ -58,7 +58,9 @@ final class UpdateModel: ObservableObject {
         req.setValue("\(AppInfo.name)/\(Self.current)", forHTTPHeaderField: "User-Agent")
         req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
-            let (data, resp) = try await URLSession(configuration: .ephemeral).data(for: req)
+            let net = URLSession(configuration: .ephemeral)
+            defer { net.finishTasksAndInvalidate() }
+            let (data, resp) = try await net.data(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200,
                   let o = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let v = o["version"] as? String, let us = o["url"] as? String, let url = URL(string: us),
@@ -106,7 +108,9 @@ final class UpdateModel: ObservableObject {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("ullage-update-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-            let (tmp, resp) = try await URLSession(configuration: .ephemeral).download(from: info.url)
+            let net = URLSession(configuration: .ephemeral)
+            defer { net.finishTasksAndInvalidate() }
+            let (tmp, resp) = try await net.download(from: info.url)
             guard (resp as? HTTPURLResponse)?.statusCode ?? 200 == 200 else { return fail(L.t("İndirilemedi")) }
             guard Self.sha256(of: tmp) == info.sha256 else { return fail(L.t("İndirilen dosya doğrulanamadı (SHA-256 uyuşmuyor). Güncelleme yapılmadı.")) }
             let zip = work.appendingPathComponent("update.zip")

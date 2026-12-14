@@ -39,7 +39,7 @@
   const winBtn = document.createElement("a");
   winBtn.className = "btn big" + (isWin ? " fill" : "");
   winBtn.id = "dlbtn-win";
-  winBtn.href = "/download/Meowly-Setup.exe";
+  winBtn.href = "/api/dl?f=Meowly-Setup.exe";
   winBtn.addEventListener("click", () => setTimeout(() => box.scrollIntoView({ behavior: "smooth", block: "start" }), 300));
   const meta = document.createElement("p");
   meta.className = "winmeta";

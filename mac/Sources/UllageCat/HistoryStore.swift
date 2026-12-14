@@ -35,6 +35,7 @@ final class HistoryStore: @unchecked Sendable {
         exec("ALTER TABLE events ADD COLUMN project TEXT")   // eski veritabanlarında yoksa eklenir, varsa hata verip geçer
         exec("ALTER TABLE events ADD COLUMN path TEXT")      // projenin git kök klasörü (commit'leri okumak için)
         exec("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(provider, ts)")
+        exec("CREATE INDEX IF NOT EXISTS idx_events_time ON events(ts)")   // son proje ve gün aralığı sorguları için
         exec("CREATE TABLE IF NOT EXISTS file_state(path TEXT PRIMARY KEY, offset INTEGER NOT NULL)")
         exec("CREATE TABLE IF NOT EXISTS file_total(path TEXT PRIMARY KEY, total INTEGER NOT NULL)")
     }

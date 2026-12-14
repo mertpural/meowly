@@ -140,6 +140,7 @@ struct UllageCatApp: App {
                     save(PopoverView().environmentObject(st), "popover_\(p.rawValue).png")
                 }
                 save(MenuBarLabel(forceDark: true).environmentObject(st).padding(8), "menubar.png")
+                save(LimitMini().environmentObject(st).frame(width: 260).padding(12), "limit_mini.png")
                 save(ShareCard(data: ShareData.load(), theme: st.theme), "share_card.png")
                 save(SetupCheckCard().environmentObject(st).frame(width: 700).padding(16), "setup_check.png")
                 save(HistoryPage().environmentObject(st).frame(width: 720).padding(24), "history_page.png")
